@@ -129,6 +129,16 @@ namespace NetProbe
             string cur = XrayVersion(st);
             if (cur != "" && rel.Tag.TrimStart('v') == cur.TrimStart('v')) return Tx("Уже последняя версия: ") + rel.Tag;
             string ex = Download(rel, status);
+            var candidate = st.Clone();
+            candidate.XrayDir = ex;
+            var probe = new ServerEntry { Protocol = "vless", Address = "127.0.0.1", Port = 443, UserId = "00000000-0000-4000-8000-000000000001" };
+            string json = XrayConfig.BuildTest(new List<ServerEntry> { probe }, 10808);
+            string error = CheckCore(XrayProcess.Exe(candidate), "run -test -c", XrayProcess.ConfigForCore(candidate, json), ex);
+            if (error != null)
+            {
+                TryDelete(ex);
+                return "Xray update rejected before installation: " + error;
+            }
             if (beforeInstall != null) beforeInstall(); // the connection is dropped only now, after the download
             Directory.CreateDirectory(st.XrayPath);
             foreach (var f in Directory.GetFiles(ex).OrderBy(f0 => f0.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
@@ -214,6 +224,23 @@ namespace NetProbe
             string cur = SingBoxVersion(st);
             if (cur != "" && rel.Tag.TrimStart('v') == cur.TrimStart('v')) return Tx("Уже последняя версия: ") + rel.Tag;
             string ex = Download(rel, status);
+            string candidate = Directory.GetFiles(ex, "sing-box.exe", SearchOption.AllDirectories).FirstOrDefault();
+            if (candidate == null)
+            {
+                TryDelete(ex);
+                return "sing-box update rejected: sing-box.exe was missing from the archive.";
+            }
+            foreach (bool primary in new[] { false, true })
+            {
+                var testSettings = st.Clone();
+                testSettings.PrimaryXrayTunnel = primary;
+                string error = CheckCore(candidate, "check -c", SingBoxConfig.Build(testSettings, new TunLists()), ex);
+                if (error != null)
+                {
+                    TryDelete(ex);
+                    return "sing-box update rejected before installation: " + error;
+                }
+            }
             if (beforeInstall != null) beforeInstall();
             Directory.CreateDirectory(st.SingBoxPath);
             foreach (var f in Directory.GetFiles(ex, "*", SearchOption.AllDirectories))
@@ -223,6 +250,21 @@ namespace NetProbe
             }
             TryDelete(ex);
             return "sing-box " + rel.Tag + Tx(" установлен");
+        }
+
+        static string CheckCore(string exe, string command, string json, string directory)
+        {
+            string config = Path.Combine(directory, "routex-update-check.json");
+            try
+            {
+                File.WriteAllText(config, json, new UTF8Encoding(false));
+                var result = Proc.Run(exe, command + " \"" + config + "\"", 8000);
+                if (result.Exit == 0) return null;
+                return result.StartError ?? (result.TimedOut ? "the configuration check timed out" :
+                    (result.Err + "\n" + result.Out).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ??
+                    "configuration check failed with exit code " + result.Exit);
+            }
+            finally { if (File.Exists(config)) File.Delete(config); }
         }
 
         public static string ZapretVersion(Settings st)

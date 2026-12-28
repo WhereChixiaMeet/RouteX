@@ -84,6 +84,7 @@ namespace NetProbe
                     catch (Exception ex)
                     {
                         Logger.Write(LogLevel.Warn, "Interface activation attempt " + (attempt + 1) + ": " + ex);
+                        if (!browser.IsDisposed) browser.ShowRecoveryLoading();
                         if (attempt == 0) await Task.Delay(500);
                         if (IsDisposed || nativeFallback) return;
                     }
@@ -122,8 +123,12 @@ namespace NetProbe
             }
             catch (Exception ex)
             {
-                if (!browserUpdateFailed) Logger.Write(LogLevel.Warn, "Interface state update: " + ex);
-                browserUpdateFailed = true;
+                if (!browserUpdateFailed)
+                {
+                    Logger.Write(LogLevel.Warn, "Interface state update: " + ex);
+                    browserUpdateFailed = true;
+                    ActivateBrowserInterface();
+                }
             }
         }
         // --- startup safety: the window must never stay on "Loading" forever ---

@@ -27,21 +27,38 @@ namespace NetProbe
         MemoryStream documentStream;
         bool IsDocument(string uri) { return uri == "about:blank" || uri == DocumentUri; }
         public bool BackgroundStartup { get; set; }
-        bool transitionReady,revealStarted;
+        bool transitionReady,revealStarted,revealInProgress;
         static bool loaderConfigured;
         async Task RevealWhenVisibleAsync()
         {
-            if(!transitionReady||revealStarted||(!Visible&&!BackgroundStartup))return;
-            revealStarted=true;loading.Visible=false;
-            await view.CoreWebView2.ExecuteScriptAsync("window.routexBeginReveal&&window.routexBeginReveal("+(BackgroundStartup&&!Visible?"true":"false")+")");
+            if(!transitionReady||revealStarted||revealInProgress||(!Visible&&!BackgroundStartup))return;
+            revealInProgress=true;
+            try
+            {
+                await view.CoreWebView2.ExecuteScriptAsync("window.routexBeginReveal&&window.routexBeginReveal("+(BackgroundStartup&&!Visible?"true":"false")+")");
+                ShowPreparedView();
+            }
+            finally { revealInProgress=false; }
+        }
+        void ShowPreparedView()
+        {
+            if (IsDisposed) return;
+            revealStarted = true;
+            loading.Visible = false;
         }
         public bool Revealed { get { return revealStarted; } }
+        internal void ShowRecoveryLoading()
+        {
+            loading.Visible = true;
+            loading.BringToFront();
+        }
         // Startup watchdog: never leave the loading screen up forever (GPU / occlusion stalls,
         // a script error, a lost message). Removes both loading layers and shows the page as is.
         public async Task ForceRevealAsync()
         {
-            transitionReady=true;revealStarted=true;loading.Visible=false;
+            transitionReady=true;
             if(Loaded&&!IsDisposed)await view.CoreWebView2.ExecuteScriptAsync("(()=>{try{window.routexBeginReveal&&window.routexBeginReveal(true);}catch(e){}const o=document.getElementById('rx-startup-overlay');if(o)o.remove();window.routexStartupSettled=true;})()");
+            ShowPreparedView();
         }
         public async Task<string> ScriptStateAsync()
         {
@@ -129,7 +146,13 @@ namespace NetProbe
             if (Loaded && !IsDisposed) view.CoreWebView2.PostWebMessageAsJson(json.Serialize(new { kind = "reply", id, value, error }));
         }
         public Task<string> EvaluateAsync(string script) { return view.CoreWebView2.ExecuteScriptAsync(script); }
-        public async Task ActivateInterfaceAsync(){if(Loaded){await RevealWhenVisibleAsync();await view.CoreWebView2.ExecuteScriptAsync("window.routexActivate&&window.routexActivate()");}}
+        public async Task ActivateInterfaceAsync()
+        {
+            if (!Loaded) return;
+            await RevealWhenVisibleAsync();
+            await view.CoreWebView2.ExecuteScriptAsync("window.routexActivate&&window.routexActivate()");
+            if (revealStarted) ShowPreparedView();
+        }
         public async Task CaptureAsync(string path)
         {
             using (var stream = File.Create(path)) await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);

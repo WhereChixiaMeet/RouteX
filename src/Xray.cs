@@ -507,6 +507,36 @@ namespace NetProbe
 
     public class XrayProcess
     {
+        internal static string ConfigForCore(Settings settings, string json)
+        {
+            Version version;
+            if (!Version.TryParse(Updater.XrayVersion(settings), out version) || version < new Version(26, 12, 22))
+                return json;
+
+            var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+            var config = serializer.Deserialize<Dictionary<string, object>>(json);
+            foreach (var outbound in ((System.Collections.ArrayList)config["outbounds"]).OfType<Dictionary<string, object>>())
+            {
+                if (!outbound.TryGetValue("settings", out var value) || !(value is Dictionary<string, object> legacy)) continue;
+                bool vnext = legacy.TryGetValue("vnext", out var endpoints);
+                if (!vnext && !legacy.TryGetValue("servers", out endpoints)) continue;
+                var server = SingleEntry(endpoints);
+                if (server.TryGetValue("users", out var users))
+                {
+                    server.Remove("users");
+                    foreach (var field in SingleEntry(users)) server[field.Key] = field.Value;
+                }
+                if (vnext) server.Remove("alterId");
+                outbound["settings"] = server;
+            }
+            return serializer.Serialize(config);
+        }
+
+        static Dictionary<string, object> SingleEntry(object entries)
+        {
+            return ((System.Collections.ArrayList)entries).OfType<Dictionary<string, object>>().Single();
+        }
+
         Process p;
         public event Action<string> Output;
         public event Action<int> Exited;
@@ -530,6 +560,7 @@ namespace NetProbe
             Stop();
             string exe = Exe(st);
             if (!File.Exists(exe)) return Tr.Tx("Не найден xray.exe — обновите ядро (кнопка «Ядро xray»)");
+            json = ConfigForCore(st, json);
             File.WriteAllText(cfgFile, json, new UTF8Encoding(false));
             var psi = new ProcessStartInfo(exe, "run -c \"" + cfgFile + "\"") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = st.XrayPath, RedirectStandardOutput = capture, RedirectStandardError = capture };
             psi.EnvironmentVariables["XRAY_LOCATION_ASSET"] = st.XrayPath;

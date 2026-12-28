@@ -16,7 +16,7 @@ namespace NetProbe
 {
     public partial class MainForm : Form
     {
-        public const string Version = "5.1.3";
+        public const string Version = "5.1.4";
         public static bool HadProfileAtLaunch;
         Settings st;
         readonly ChannelMonitor monVpn = new ChannelMonitor("vpn"), monDir = new ChannelMonitor("direct");
@@ -1496,7 +1496,7 @@ namespace NetProbe
             if (WindowState != lastWinState)
             {
                 lastWinState = WindowState; RefreshChrome();
-                if (WindowState != FormWindowState.Minimized && IsHandleCreated) BeginInvoke((Action)(() => { SaveWindowBounds(); PageFrame pf; if (frames.TryGetValue(curPage, out pf)) LayFrame(pf); if (WebUiShown && browser.Loaded) browser.UpdateSnapshot(BrowserSnapshot()); }));
+                if (WindowState != FormWindowState.Minimized && IsHandleCreated) BeginInvoke((Action)(() => { SaveWindowBounds(); PageFrame pf; if (frames.TryGetValue(curPage, out pf)) LayFrame(pf); if (WebUiShown) UpdateBrowserSnapshot(this, EventArgs.Empty); }));
             }
 #if !UI_PREVIEW
             if (WindowState == FormWindowState.Minimized && st != null && st.MinimizeToTray && !hiddenToTray && Visible && !rebuilding)

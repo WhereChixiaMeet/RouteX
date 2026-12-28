@@ -660,7 +660,9 @@ namespace NetProbe
                     if (VpnSilent(st))
                     {
                         LogTunnelState();
-                        string why = wgDied ? Tx("процесс WireSock остановился") : Tx("VPN не отвечает ") + (int)SilentLimit(st) + Tx(" с");
+                        string why = wgDied
+                            ? (Wg.IsXray ? (Wg.Xr.IsAwg ? "mihomo stopped" : "Xray or sing-box stopped") : Tx("процесс WireSock остановился"))
+                            : Tx("VPN не отвечает ") + (int)SilentLimit(st) + Tx(" с");
                         if (!OnBackup && HasBackup(st))
                         {
                             Failovers++;
