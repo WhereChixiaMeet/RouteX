@@ -16,7 +16,7 @@ namespace NetProbe
 {
     public partial class MainForm : Form
     {
-        public const string Version = "5.1.2";
+        public const string Version = "5.1.3";
         public static bool HadProfileAtLaunch;
         Settings st;
         readonly ChannelMonitor monVpn = new ChannelMonitor("vpn"), monDir = new ChannelMonitor("direct");
@@ -75,7 +75,6 @@ namespace NetProbe
             DoubleBuffered = true;
 
             CurlProber.EnsureFormatFile();
-            Logger.Line += (t, lv, s) => { if (IsHandleCreated && !IsDisposed) try { BeginInvoke((Action)(() => AppendLog(t, lv, s))); } catch { } };
             FirstRunSetup();
 
             router.GetSettings = () => st;
@@ -93,6 +92,7 @@ namespace NetProbe
 
             InitXray();
             BuildUi();
+            StartLogUpdates();
 #if WEB_UI
             UiStartupTiming.Mark("native controls ready");
 #endif

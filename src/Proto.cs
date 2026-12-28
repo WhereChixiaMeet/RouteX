@@ -110,6 +110,7 @@ namespace NetProbe
         public event Action<int> Exited;
         public event Action<string> Output;
         volatile bool stopping;
+        string runningXrayInterface;
         string runningXrayJson; // конфиг запущенного xray туннеля — чтобы при смене списков не трогать xray, если он тот же
 
         public XrayTunnel()
@@ -174,7 +175,8 @@ namespace NetProbe
             string busy = FreePorts(st, new[] { cs.SocksPort, cs.HttpPort });
             if (busy != null) return busy;
             RotateLogs(st);
-            string xjson = TunXrayJson(st, cs, e);
+            string outboundInterface = Adapters.XrayTransportInterface(e.Address);
+            string xjson = TunXrayJson(st, cs, e, outboundInterface);
             string err = x.Start(cs, xjson, Path.Combine(Settings.Sub("runtime"), "xray-tunnel.json"));
             if (err != null) return err;
             System.Threading.Thread.Sleep(400);
@@ -182,6 +184,8 @@ namespace NetProbe
             err = sb.Start(cs, sbjson, "singbox-tunnel.json");
             if (err != null) { x.Stop(); return err; }
             TunnelName = name; StartedAt = DateTime.Now; stopping = false; runningXrayJson = xjson;
+            runningXrayInterface = outboundInterface;
+            if (outboundInterface != null) Logger.Write(LogLevel.Info, "Xray transport interface: " + outboundInterface);
             WriteRuntime(name, e, lists);
             return null;
         }
@@ -227,9 +231,9 @@ namespace NetProbe
             foreach (var f in new[] { XrayLog(st), SingLog(st) })
                 try { if (File.Exists(f) && new FileInfo(f).Length > 1024 * 1024) { File.Copy(f, f + ".old", true); File.Delete(f); } } catch { }
         }
-        static string TunXrayJson(Settings st, Settings cs, ServerEntry e)
+        static string TunXrayJson(Settings st, Settings cs, ServerEntry e, string outboundInterface)
         {
-            string j = XrayConfig.Build(cs, e);
+            string j = XrayConfig.Build(cs, e, outboundInterface: outboundInterface);
             string esc = XrayLog(st).Replace("\\", "\\\\").Replace("\"", "\\\"");
             return j.Replace("\"log\":{\"loglevel\":\"warning\"}", "\"log\":{\"loglevel\":\"warning\",\"error\":\"" + esc + "\"}");
         }
@@ -271,7 +275,8 @@ namespace NetProbe
             if ((e.Protocol == "awg") != awg) return false;
             var cs = TunSettings(st);
             cs.TunServerDomain = e.Address;
-            if ((awg ? MihomoConfig.Build(cs, AwgConf.Parse(e.Awg)) : TunXrayJson(st, cs, e)) != runningXrayJson) return false;
+            if (!awg && runningXrayInterface != null && !Adapters.List().Any(adapter => adapter.IsCandidate && adapter.Name == runningXrayInterface)) return false;
+            if ((awg ? MihomoConfig.Build(cs, AwgConf.Parse(e.Awg)) : TunXrayJson(st, cs, e, runningXrayInterface)) != runningXrayJson) return false;
             if (!File.Exists(SingBoxProcess.Exe(st))) return false;
             err = sb.Start(cs, SingBoxConfig.Build(cs, lists, SingLog(st)), "singbox-tunnel.json"); // Start сам останавливает прежний sing-box
             if (err != null) return true;
@@ -317,7 +322,7 @@ namespace NetProbe
 
         public void Stop()
         {
-            stopping = true; runningXrayJson = null;
+            stopping = true; runningXrayJson = null; runningXrayInterface = null;
             try { sb.Stop(); } catch { }
             try { x.Stop(); } catch { }
             try { m.Stop(); } catch { }

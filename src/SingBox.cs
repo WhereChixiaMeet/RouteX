@@ -31,6 +31,7 @@ namespace NetProbe
 
     public static class SingBoxConfig
     {
+        internal const string TunInterfaceName = "NetProbe TUN";
         static string Cidr(string i) { return i.Contains("/") ? i : i + (i.Contains(":") ? "/128" : "/32"); }
 
         static List<KeyValuePair<string, List<string>>> DomainGroups(List<KeyValuePair<string, string>> pairs)
@@ -147,7 +148,7 @@ namespace NetProbe
                         { "strategy", primary && !ipv4 ? "prefer_ipv4" : "ipv4_only" }
                     } },
                 { "inbounds", new object[] { new Dictionary<string, object> {
-                    { "type", "tun" }, { "tag", "tun-in" }, { "interface_name", "NetProbe TUN" }, { "address", ipv4 ? new[] { "172.19.0.1/30" } : new[] { "172.19.0.1/30", "fdfe:dcba:9876::1/126" } },
+                    { "type", "tun" }, { "tag", "tun-in" }, { "interface_name", TunInterfaceName }, { "address", ipv4 ? new[] { "172.19.0.1/30" } : new[] { "172.19.0.1/30", "fdfe:dcba:9876::1/126" } },
                     { "mtu", 9000 }, { "auto_route", true }, { "strict_route", true }, { "stack", st.TunStack == "gvisor" ? "gvisor" : "mixed" } } } },
                 { "outbounds", new object[] {
                     primary

@@ -433,7 +433,7 @@ namespace NetProbe
     {
         public static Func<List<string>> DirectDomains; // домены из «через DPI» вкладки «Серверы»: в режиме прокси (без TUN) — напрямую для всех
 
-        public static string Build(Settings st, ServerEntry srv, bool stats = false)
+        public static string Build(Settings st, ServerEntry srv, bool stats = false, string outboundInterface = null)
         {
             // Router tunnel (VLESS / VMess / Trojan in Configs): only sing-box talks to this xray. A password on the local
             // SOCKS port keeps other local programs (including Exclude apps that scan localhost for proxies) from using
@@ -464,11 +464,17 @@ namespace NetProbe
                 rules.Add(new Dictionary<string, object> { { "type", "field" }, { "ip", new[] { "geoip:ru" } }, { "outboundTag", "direct" } });
             }
             if (st.BlockAds) rules.Add(new Dictionary<string, object> { { "type", "field" }, { "domain", new[] { "geosite:category-ads-all" } }, { "outboundTag", "block" } });
+            var proxy = srv.Outbound("proxy");
+            if (own && st.TunMode && !string.IsNullOrEmpty(outboundInterface) &&
+                proxy.TryGetValue("streamSettings", out var transport) && transport is Dictionary<string, object> stream)
+            {
+                stream["sockopt"] = new Dictionary<string, object> { { "interface", outboundInterface } };
+            }
             var cfg = new Dictionary<string, object>
             {
                 { "log", new Dictionary<string, object> { { "loglevel", "warning" } } },
                 { "inbounds", inbounds },
-                { "outbounds", new object[] { srv.Outbound("proxy"), new Dictionary<string, object> { { "tag", "direct" }, { "protocol", "freedom" } }, new Dictionary<string, object> { { "tag", "block" }, { "protocol", "blackhole" } } } },
+                { "outbounds", new object[] { proxy, new Dictionary<string, object> { { "tag", "direct" }, { "protocol", "freedom" } }, new Dictionary<string, object> { { "tag", "block" }, { "protocol", "blackhole" } } } },
                 // Proxy mode: AsIs as in v2rayN, no DNS lookup before every new site. TUN: the sniffed domain replaced the IP,
                 // so geoip:ru (RU sites direct) needs IPIfNonMatch; the app has just resolved that name, so the answer
                 // comes from the DNS cache of Windows / sing-box.

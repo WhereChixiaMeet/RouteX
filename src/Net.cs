@@ -514,16 +514,38 @@ namespace NetProbe
                 ?? list.FirstOrDefault(a => !a.IsVpn && a.Gateway != null);
         }
 
-        public static int BestIndex()
+        public static int BestIndex() { return BestIndex(IPAddress.Parse("1.1.1.1")); }
+
+        static int BestIndex(IPAddress address)
         {
             try
             {
                 uint idx;
-                uint dest = BitConverter.ToUInt32(IPAddress.Parse("1.1.1.1").GetAddressBytes(), 0);
+                uint dest = BitConverter.ToUInt32(address.GetAddressBytes(), 0);
                 if (GetBestInterface(dest, out idx) == 0) return (int)idx;
             }
             catch { }
             return -1;
+        }
+
+        internal static string XrayTransportInterface(string endpoint)
+        {
+            if (!IPAddress.TryParse(endpoint, out var address) || address.AddressFamily != AddressFamily.InterNetwork) return null;
+            var adapters = List();
+            return PickXrayTransportInterface(adapters, BestIndex(address));
+        }
+
+        internal static string PickXrayTransportInterface(List<AdapterInfo> adapters, int routeIndex)
+        {
+            if (routeIndex < 0) return null;
+            var route = adapters.FirstOrDefault(adapter => adapter.Index == routeIndex);
+            if (route == null) return null;
+            if (route.IsCandidate) return route.Name;
+            if (!string.Equals(route.Name, SingBoxConfig.TunInterfaceName, StringComparison.OrdinalIgnoreCase)) return null;
+            // During a reconnect Windows can still report our retiring TUN as the best route.
+            // Only choose a physical alternative if there is exactly one eligible adapter.
+            var physical = adapters.Where(adapter => adapter.IsCandidate).Take(2).ToArray();
+            return physical.Length == 1 ? physical[0].Name : null;
         }
 
         public static AdapterInfo DefaultRoute(List<AdapterInfo> list)
@@ -558,24 +580,83 @@ namespace NetProbe
         public static bool ToFile = true;
         public static string Dir = "log";
         public static TimeSpan Retention = TimeSpan.FromDays(7);
+        const int DiskLogLimit = 16000, DiskLogBatch = 256;
         static readonly object fl = new object();
+        static readonly object queueLock = new object();
+        static readonly Queue<Tuple<string, DateTime, LogLevel, string>> pending = new Queue<Tuple<string, DateTime, LogLevel, string>>();
+        static readonly ManualResetEventSlim diskIdle = new ManualResetEventSlim(true);
         static DateTime lastPrune = DateTime.MinValue;
+        static bool writerScheduled;
+        static int droppedLines;
+
+        static Logger()
+        {
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => diskIdle.Wait(1000);
+        }
 
         public static void Write(LogLevel lv, string text)
         {
             var now = DateTime.Now;
             var h = Line; if (h != null) try { h(now, lv, text); } catch { }
             if (!ToFile) return;
-            try
+            lock (queueLock)
             {
-                lock (fl)
+                if (pending.Count == DiskLogLimit)
                 {
-                    Directory.CreateDirectory(Dir);
-                    File.AppendAllText(Path.Combine(Dir, now.ToString("yyyy-MM-dd") + ".log"), now.ToString("HH:mm:ss.fff") + " [" + Tag(lv) + "] " + text + Environment.NewLine, Encoding.UTF8);
+                    pending.Dequeue();
+                    droppedLines++;
                 }
-                if ((now - lastPrune).TotalMinutes >= 10) { lastPrune = now; ThreadPool.QueueUserWorkItem(_ => Prune()); }
+                pending.Enqueue(Tuple.Create(Dir, now, lv, text));
+                if (writerScheduled) return;
+                writerScheduled = true;
+                diskIdle.Reset();
+                ThreadPool.QueueUserWorkItem(_ => WritePending());
             }
-            catch { }
+        }
+
+        static void WritePending()
+        {
+            while (true)
+            {
+                var batch = new List<Tuple<string, DateTime, LogLevel, string>>(DiskLogBatch);
+                int missed;
+                lock (queueLock)
+                {
+                    if (pending.Count == 0)
+                    {
+                        writerScheduled = false;
+                        diskIdle.Set();
+                        return;
+                    }
+                    while (batch.Count < DiskLogBatch && pending.Count > 0) batch.Add(pending.Dequeue());
+                    missed = droppedLines;
+                    droppedLines = 0;
+                }
+                if (missed > 0)
+                {
+                    var first = batch[0];
+                    batch.Insert(0, Tuple.Create(first.Item1, first.Item2, LogLevel.Warn, "Log write queue overflow: " + missed + " lines skipped."));
+                }
+                try
+                {
+                    lock (fl)
+                    {
+                        foreach (var group in batch.GroupBy(line => new { Directory = line.Item1, Day = line.Item2.Date }))
+                        {
+                            Directory.CreateDirectory(group.Key.Directory);
+                            string file = Path.Combine(group.Key.Directory, group.Key.Day.ToString("yyyy-MM-dd") + ".log");
+                            File.AppendAllLines(file, group.Select(line => line.Item2.ToString("HH:mm:ss.fff") + " [" + Tag(line.Item3) + "] " + line.Item4), Encoding.UTF8);
+                        }
+                    }
+                    var now = DateTime.Now;
+                    if ((now - lastPrune).TotalMinutes >= 10)
+                    {
+                        lastPrune = now;
+                        ThreadPool.QueueUserWorkItem(_ => Prune());
+                    }
+                }
+                catch { }
+            }
         }
 
         public static List<DateTime> Days()
@@ -606,6 +687,31 @@ namespace NetProbe
                 if (Parse(day, ln, out t, out lv, out txt)) res.Add(Tuple.Create(t, lv, txt));
             }
             return res;
+        }
+
+        internal static List<Tuple<DateTime, LogLevel, string>> ReadDayTail(DateTime day, int limit, Func<Tuple<DateTime, LogLevel, string>, bool> filter = null)
+        {
+            var tail = new Queue<Tuple<DateTime, LogLevel, string>>();
+            string path = Path.Combine(Dir, day.ToString("yyyy-MM-dd") + ".log");
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (!Parse(day, line, out var time, out var level, out var text)) continue;
+                        var item = Tuple.Create(time, level, text);
+                        if (filter != null && !filter(item)) continue;
+                        if (tail.Count == limit) tail.Dequeue();
+                        tail.Enqueue(item);
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return tail.ToList();
         }
 
         static bool Parse(DateTime day, string ln, out DateTime t, out LogLevel lv, out string txt)

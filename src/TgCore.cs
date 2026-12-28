@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -302,13 +302,26 @@ namespace NetProbe
         static readonly object gate = new object();
         static List<string> domains = new List<string>();
         static readonly Dictionary<int, string> dcDomain = new Dictionary<int, string>();
+        static readonly Dictionary<string, DateTime> cfRetryAfter = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        public static bool CanConnect(string host)
+        {
+            lock (gate) return !cfRetryAfter.TryGetValue(host, out var after) || DateTime.UtcNow >= after;
+        }
+        public static void NoteConnectionFailure(string host)
+        {
+            lock (gate) cfRetryAfter[host] = DateTime.UtcNow.AddSeconds(10);
+        }
+        public static void NoteConnectionSuccess(string host)
+        {
+            lock (gate) cfRetryAfter.Remove(host);
+        }
         public static List<string> Domains { get { lock (gate) return domains.ToList(); } }
         public static void Update(List<string> list)
         {
             lock (gate)
             {
                 if (domains.OrderBy(x => x).SequenceEqual(list.OrderBy(x => x))) return;
-                domains = list.ToList(); dcDomain.Clear();
+                domains = list.ToList(); dcDomain.Clear(); cfRetryAfter.Clear();
                 if (domains.Count > 0) foreach (var dc in new[] { 1, 2, 3, 4, 5, 203 }) dcDomain[dc] = domains[TgConst.RandInt(domains.Count)];
             }
         }

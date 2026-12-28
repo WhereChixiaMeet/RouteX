@@ -119,7 +119,10 @@ namespace NetProbe
         }
         public void UpdateSnapshot(object value)
         {
-            if (Loaded && !IsDisposed) view.CoreWebView2.PostWebMessageAsJson(json.Serialize(new { kind = "snapshot", value }));
+            if (!Loaded || IsDisposed) return;
+            var core = view.CoreWebView2;
+            if (core == null) throw new InvalidOperationException("The WebView2 core became unavailable after the interface loaded.");
+            core.PostWebMessageAsJson(json.Serialize(new { kind = "snapshot", value }));
         }
         public void Reply(int id, object value, string error = null)
         {

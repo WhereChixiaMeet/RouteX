@@ -17,11 +17,15 @@ namespace NetProbe
     {
         BrowserSurface browser;
         Task browserInitialization;
+        bool browserActivationRunning;
+        bool browserUpdatesAttached;
+        bool browserUpdateFailed;
+        bool browserRecoveryAttempted;
         readonly System.Windows.Forms.Timer browserUpdates = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly Lazy<List<string>> browserFonts=new Lazy<List<string>>(FontChoices);
         static readonly string[] BrowserPages = { "routing", "subscriptions", "monitor", "configs", "dpi", "tests", "sites", "logs", "settings", "tg" };
         public Task EnableBrowserInterfaceAsync(){return browserInitialization??(browserInitialization=InitializeBrowserInterfaceAsync());}
-        async Task InitializeBrowserInterfaceAsync()
+        async Task InitializeBrowserInterfaceAsync(bool recovering = false)
         {
             if (browser != null) return;
             EmbeddedBrowser.Initialize();
@@ -33,16 +37,20 @@ namespace NetProbe
             Controls.Add(browser);browser.BringToFront();
             side.Visible = content.Visible = false;
             RefreshChrome();
-            StartBrowserWatchdog();
+            StartBrowserWatchdog(recovering);
             var init=browser.InitializeAsync(BrowserSnapshot());
             if(await Task.WhenAny(init,Task.Delay(BrowserInitTimeoutMs))!=init){
                 init.ContinueWith(t=>{var unused=t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
                 throw new TimeoutException("WebView2 did not start within "+BrowserInitTimeoutMs/1000+" s ("+browser.Diagnostics+")");
             }
             await init;
-            browserUpdates.Tick += (s, e) => { if (!IsDisposed && Visible && WindowState != FormWindowState.Minimized) browser.UpdateSnapshot(BrowserSnapshot()); };
+            if (!browserUpdatesAttached)
+            {
+                browserUpdatesAttached = true;
+                browserUpdates.Tick += UpdateBrowserSnapshot;
+                FormClosed += (s, e) => browserUpdates.Dispose();
+            }
             browserUpdates.Start();
-            FormClosed += (s, e) => browserUpdates.Dispose();
         }
         async void StartHiddenBrowser()
         {
@@ -54,17 +62,79 @@ namespace NetProbe
         }
         async void ActivateBrowserInterface()
         {
-            if(nativeFallback)return;
-            try{await EnableBrowserInterfaceAsync();browser.UpdateSnapshot(BrowserSnapshot());await browser.ActivateInterfaceAsync();}catch(Exception ex){UseNativeInterface("Interface activation: "+ex.Message);}
+            if (nativeFallback || browserActivationRunning || IsDisposed) return;
+            browserActivationRunning = true;
+            try
+            {
+                if (browserRecoveryAttempted && browserInitialization?.IsFaulted == true)
+                {
+                    await RecoverBrowserInterfaceAsync();
+                    return;
+                }
+                await EnableBrowserInterfaceAsync();
+                if (nativeFallback || IsDisposed) return;
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        browser.UpdateSnapshot(BrowserSnapshot());
+                        await browser.ActivateInterfaceAsync();
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Write(LogLevel.Warn, "Interface activation attempt " + (attempt + 1) + ": " + ex);
+                        if (attempt == 0) await Task.Delay(500);
+                        if (IsDisposed || nativeFallback) return;
+                    }
+                }
+                await RecoverBrowserInterfaceAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.Write(LogLevel.Error, "Interface recovery: " + ex);
+            }
+            finally { browserActivationRunning = false; }
+        }
+        async Task RecoverBrowserInterfaceAsync()
+        {
+            browserRecoveryAttempted = true;
+            browserUpdates.Stop();
+            browserWatchdog?.Stop();
+            var previous = browser;
+            browser = null;
+            if (previous != null)
+            {
+                Controls.Remove(previous);
+                previous.Dispose();
+            }
+            browserInitialization = InitializeBrowserInterfaceAsync(true);
+            await browserInitialization;
+            Logger.Write(LogLevel.Info, "Reinitialized the interface after an activation failure.");
+        }
+        void UpdateBrowserSnapshot(object sender, EventArgs e)
+        {
+            if (IsDisposed || nativeFallback || browserActivationRunning || !Visible || WindowState == FormWindowState.Minimized) return;
+            try
+            {
+                browser.UpdateSnapshot(BrowserSnapshot());
+                browserUpdateFailed = false;
+            }
+            catch (Exception ex)
+            {
+                if (!browserUpdateFailed) Logger.Write(LogLevel.Warn, "Interface state update: " + ex);
+                browserUpdateFailed = true;
+            }
         }
         // --- startup safety: the window must never stay on "Loading" forever ---
         const int BrowserInitTimeoutMs=30000,BrowserRevealTimeoutMs=12000;
         bool nativeFallback;
         bool WebUiShown{get{return browser!=null&&!nativeFallback;}}
         System.Windows.Forms.Timer browserWatchdog;
-        void StartBrowserWatchdog()
+        void StartBrowserWatchdog(bool recovering)
         {
             var clock=System.Diagnostics.Stopwatch.StartNew();long loadedAt=-1;bool busy=false;
+            browserWatchdog?.Dispose();
             browserWatchdog=new System.Windows.Forms.Timer{Interval=1000};
             browserWatchdog.Tick+=async(s,e)=>{
                 if(busy)return;
@@ -72,7 +142,7 @@ namespace NetProbe
                 busy=true;
                 try{
                     if(!browser.Loaded){
-                        if(clock.ElapsedMilliseconds>BrowserInitTimeoutMs+5000){browserWatchdog.Stop();UseNativeInterface("Interface did not load ("+browser.Diagnostics+")");}
+                        if(clock.ElapsedMilliseconds>BrowserInitTimeoutMs+5000){browserWatchdog.Stop();if(recovering)Logger.Write(LogLevel.Error,"Interface recovery did not load ("+browser.Diagnostics+")");else UseNativeInterface("Interface did not load ("+browser.Diagnostics+")");}
                         return;
                     }
                     if(loadedAt<0)loadedAt=clock.ElapsedMilliseconds;
@@ -86,7 +156,7 @@ namespace NetProbe
                 finally{busy=false;}
             };
             browserWatchdog.Start();
-            FormClosed+=(s,e)=>browserWatchdog.Dispose();
+            if (!recovering) FormClosed+=(s,e)=>browserWatchdog?.Dispose();
         }
         // WebView2 could not start: keep the app usable with the classic built-in interface.
         void UseNativeInterface(string reason)
@@ -162,7 +232,7 @@ namespace NetProbe
                 speed=new {down=samples(speedChart.Down),up=samples(speedChart.Up),adapter=speedChart.Adapter},
                 currentSpeed=new {download=st.SpeedOn&&speedChart.Down.Count>0?(speedChart.Down.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—",upload=st.SpeedOn&&speedChart.Up.Count>0?(speedChart.Up.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—"},
                 tests=BrowserGrid(grid),sites=BrowserGrid(siteGrid),testRunning=runner!=null,testProgress=prog.Value,progress=progLabel.Text,
-                logs=ViewItems().Select(e=>new {time=e.Item1.ToString("HH:mm:ss"),level=e.Item2.ToString().ToUpperInvariant(),text=e.Item3}).ToArray(),
+                logs=BrowserLogRows(),
                 logging=new {errorsOnly=chkErrOnly.Checked,routesOnly=chkRouteOnly.Checked,days=cbLogDay.Items.OfType<DayItem>().Select(d=>new {id=d.Day.Date==DateTime.Today?"today":d.Day.ToString("yyyy-MM-dd"),name=d.ToString()}).ToArray()},
                 monitorInfo=review?"UI preview · simulated values · no VPN connection":infoLabel.Text,routeStatus=shownStatus,routeDetail=review?"xray · Personal config · TUN · Preview":board.Line1,routeDetail2=review?"VPN 52 ms · Direct 12 ms · Switches: 0 · Preview":board.Line2,engine=EngineText(),engineShort=EngineShort(),subscriptionState=review?(shownActive&&st.Source==1?"Connected":"Disconnected"):xBoard.State,subscriptionActive=review?(shownActive&&st.Source==1):xm.State==XState.Connected,
                 tg=new {running=TgProxy.Running,on=st.TgOn,error=TgProxy.Running?"":(TgProxy.LastError??""),state=tgpState.Text,address=tgpAddr.Text,link=tgpLink.Text,connections=TgStats.Active,total=TgStats.Total,ws=TgStats.Ws,cf=TgStats.Cf,sent=TgConst.Human(TgStats.Up),received=TgConst.Human(TgStats.Down)},
@@ -184,6 +254,33 @@ namespace NetProbe
             string key=string.Join("|",names.Select(n=>{try{return n+":"+File.GetLastWriteTimeUtc(DpiConfigs.PathOf(n)).Ticks;}catch{return n;}}));
             if(browserProfilesCache==null||key!=browserProfilesKey){browserProfilesCache=names.Select(n=>new {id=n,name=n,args=DpiConfigs.Read(n)}).ToArray();browserProfilesKey=key;}
             return browserProfilesCache;
+        }
+        DateTime? browserLogDay;
+        string browserLogDirectory;
+        bool browserLogErrorsOnly, browserLogRoutesOnly;
+        List<Tuple<DateTime, LogLevel, string>> browserArchivedLog;
+        object BrowserLogRows()
+        {
+            if (curPage != PgLog) return Array.Empty<object>();
+            IEnumerable<Tuple<DateTime, LogLevel, string>> entries = logItems;
+            if (viewDay.HasValue)
+            {
+                if (browserArchivedLog == null || browserLogDay != viewDay || browserLogDirectory != Logger.Dir || browserLogErrorsOnly != chkErrOnly.Checked || browserLogRoutesOnly != chkRouteOnly.Checked)
+                {
+                    browserLogDay = viewDay;
+                    browserLogDirectory = Logger.Dir;
+                    browserLogErrorsOnly = chkErrOnly.Checked;
+                    browserLogRoutesOnly = chkRouteOnly.Checked;
+                    browserArchivedLog = Logger.ReadDayTail(viewDay.Value, 1000, LogVisible);
+                }
+                entries = browserArchivedLog;
+            }
+            return entries.Reverse().Where(LogVisible).Take(1000).Reverse().Select(e => new
+            {
+                time = e.Item1.ToString("HH:mm:ss"),
+                level = e.Item2.ToString().ToUpperInvariant(),
+                text = e.Item3.Length > 4096 ? e.Item3.Substring(0, 4096) + "…" : e.Item3
+            }).ToArray();
         }
         static string LabelText(Label label){return label==null||label.IsDisposed?"":label.Text;}
         static string BrowserString(Dictionary<string,object> args,string name,string fallback="") { object value;return args.TryGetValue(name,out value)?Convert.ToString(value):fallback; }
@@ -209,7 +306,7 @@ namespace NetProbe
                     return;
                 }
                 object result=DispatchBrowserCommand(command,args);
-                browser.Reply(id,result);if(command!="navigate"&&command!="clipboard"&&command!="interface-ready"&&command!="whats-new-shown")browser.UpdateSnapshot(BrowserSnapshot());
+                browser.Reply(id,result);if((command!="navigate"||curPage==PgLog)&&command!="clipboard"&&command!="interface-ready"&&command!="whats-new-shown")browser.UpdateSnapshot(BrowserSnapshot());
             }catch(Exception ex){browser.Reply(id,null,ex.Message);Logger.Write(LogLevel.Error,"Interface: "+ex.Message);}
         }
         string BrowserListKey(string key)

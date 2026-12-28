@@ -17,7 +17,10 @@ namespace NetProbe
         RichTextBox logBox; Slider pollSlider; Label pollValue, pollEff, lLogDir; ThemedCheck chkLogPolls, chkErrOnly, chkRouteOnly; DarkCombo cbLogDay, cbRetention;
         readonly List<Tuple<DateTime, LogLevel, string>> logItems = new List<Tuple<DateTime, LogLevel, string>>();
         readonly System.Windows.Forms.Timer pollSaveTimer = new System.Windows.Forms.Timer { Interval = 800 };
-        bool pollSaveHooked, fillingDays;
+        const int LiveLogLimit = 8000;
+        readonly Queue<Tuple<DateTime, LogLevel, string>> pendingLog = new Queue<Tuple<DateTime, LogLevel, string>>();
+        readonly System.Windows.Forms.Timer logUpdateTimer = new System.Windows.Forms.Timer { Interval = 500 };
+        bool pollSaveHooked, fillingDays, logNeedsRedraw;
         DateTime? viewDay; // null = сегодня (вживую)
 
         void BuildLogPage()
@@ -101,7 +104,7 @@ namespace NetProbe
             chkRouteOnly = Ui.Check(Tx("Маршруты"), false); chkRouteOnly.BackColor = Theme.Bg;
             chkRouteOnly.CheckedChanged += (s, e) => RedrawLog();
             var bClear = new FlatButton(Tx("Очистить")) { Glyph = "" }.AutoW();
-            bClear.Click += (s, e) => { if (viewDay == null) logItems.Clear(); logBox.Clear(); };
+            bClear.Click += (s, e) => { if (viewDay == null) { lock (pendingLog) pendingLog.Clear(); logItems.Clear(); } logBox.Clear(); shownLines = 0; };
             var bSave = new FlatButton(Tx("Сохранить…")) { Glyph = "" }.AutoW();
             bSave.Click += (s, e) =>
             {
@@ -114,6 +117,7 @@ namespace NetProbe
             var lc = new CardPanel();
             logBox = new RichTextBox { ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Theme.Classic ? Theme.Input : Theme.Card, ForeColor = Theme.Text, Font = Theme.Mono, WordWrap = false, DetectUrls = false, HideSelection = false };
             DarkScroll.Apply(logBox);
+            logBox.VisibleChanged += (s, e) => { if (logBox.Visible) RedrawLog(); };
             lc.Controls.Add(logBox);
             lc.Resize += (s, e) => logBox.SetBounds(Theme.S(12), Theme.S(10), lc.Width - Theme.S(22), lc.Height - Theme.S(20));
 
@@ -143,7 +147,7 @@ namespace NetProbe
             p.Resize += (s, e) => lay();
             lay();
             UpdateLogDirLabel();
-            if (logItems.Count == 0) logItems.AddRange(Logger.ReadDay(DateTime.Today));
+            if (logItems.Count == 0) logItems.AddRange(Logger.ReadDayTail(DateTime.Today, LiveLogLimit));
             FillLogDays();
         }
 
@@ -209,32 +213,83 @@ namespace NetProbe
             return src.Where(LogVisible);
         }
 
-        void AppendLog(DateTime t, LogLevel lv, string s)
+        void StartLogUpdates()
         {
-            if (logItems.Count > 0 && logItems[logItems.Count - 1].Item1.Date != t.Date) { logItems.Clear(); if (viewDay == null) { logBox.Clear(); FillLogDays(); } }
-            var it = Tuple.Create(t, lv, s);
-            logItems.Add(it);
-            if (logItems.Count > 8000) { logItems.RemoveRange(0, 1000); RedrawLog(); return; }
-            if (viewDay == null && logBox != null && !logBox.IsDisposed) AppendLine(it);
+            Logger.Line += QueueLogLine;
+            logUpdateTimer.Tick += (s, e) => FlushPendingLog();
+            logUpdateTimer.Start();
+            Disposed += (s, e) =>
+            {
+                Logger.Line -= QueueLogLine;
+                logUpdateTimer.Dispose();
+            };
         }
 
-        void AppendLine(Tuple<DateTime, LogLevel, string> it)
+        void QueueLogLine(DateTime time, LogLevel level, string message)
         {
-            if (!LogVisible(it)) return;
-            if (++shownLines > 4000) { RedrawLog(); return; } // окно не растёт бесконечно (быстрая перерисовка последних 3000)
-            logBox.SelectionStart = logBox.TextLength; logBox.SelectionLength = 0;
-            logBox.SelectionColor = Theme.Dim; logBox.AppendText(it.Item1.ToString("HH:mm:ss") + "  ");
-            logBox.SelectionColor = LogColor(it.Item2); logBox.AppendText(Logger.Tag(it.Item2) + "  ");
-            logBox.SelectionColor = it.Item2 == LogLevel.Poll ? Theme.Muted : Theme.Text; logBox.AppendText(it.Item3 + "\n");
-            logBox.SelectionStart = logBox.TextLength; logBox.ScrollToCaret();
+            lock (pendingLog)
+            {
+                if (pendingLog.Count == LiveLogLimit) pendingLog.Dequeue();
+                pendingLog.Enqueue(Tuple.Create(time, level, message));
+            }
+        }
+
+        void FlushPendingLog()
+        {
+            bool logVisible = logBox != null && !logBox.IsDisposed && logBox.Visible && WindowState != FormWindowState.Minimized;
+            Tuple<DateTime, LogLevel, string>[] batch;
+            lock (pendingLog)
+            {
+                if (pendingLog.Count == 0 && (!logNeedsRedraw || !logVisible || viewDay != null)) return;
+                batch = pendingLog.ToArray();
+                pendingLog.Clear();
+            }
+            var today = DateTime.Today;
+            bool dayChanged = logItems.Count > 0 && logItems[logItems.Count - 1].Item1.Date != today;
+            if (dayChanged)
+            {
+                logItems.Clear();
+                if (viewDay == null) FillLogDays();
+            }
+            var fresh = batch.Where(line => line.Item1.Date == today).ToList();
+            logItems.AddRange(fresh);
+            if (logItems.Count > LiveLogLimit) logItems.RemoveRange(0, logItems.Count - LiveLogLimit);
+            if (viewDay != null) return;
+            if (!logVisible)
+            {
+                logNeedsRedraw = true;
+                return;
+            }
+            var visible = fresh.Where(LogVisible).ToList();
+            if (logNeedsRedraw || dayChanged || shownLines + visible.Count > 4000)
+            {
+                RedrawLog();
+                return;
+            }
+            if (visible.Count == 0) return;
+            logBox.SelectionStart = logBox.TextLength;
+            logBox.SelectionLength = 0;
+            logBox.SelectedRtf = BuildLogRtf(visible);
+            logBox.SelectionStart = logBox.TextLength;
+            logBox.ScrollToCaret();
+            shownLines += visible.Count;
         }
 
         // 3.2: перерисовка одним RTF-блоком (раньше — построчно с цветом и прокруткой: на тысячах строк окно висло)
         void RedrawLog()
         {
-            if (logBox == null || logBox.IsDisposed) return;
-            var items = ViewItems().ToList();
-            var tail = items.Skip(Math.Max(0, items.Count - 3000)).ToList();
+            if (logBox == null || logBox.IsDisposed || !logBox.Visible) return;
+            var tail = viewDay.HasValue ? Logger.ReadDayTail(viewDay.Value, 3000, LogVisible)
+                : logItems.AsEnumerable().Reverse().Where(LogVisible).Take(3000).Reverse().ToList();
+            logNeedsRedraw = false;
+            Native.SendMessage(logBox.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
+            try { logBox.Rtf = BuildLogRtf(tail); logBox.SelectionStart = logBox.TextLength; logBox.ScrollToCaret(); }
+            finally { Native.SendMessage(logBox.Handle, 0x000B, (IntPtr)1, IntPtr.Zero); logBox.Invalidate(); }
+            shownLines = tail.Count;
+        }
+
+        string BuildLogRtf(List<Tuple<DateTime, LogLevel, string>> tail)
+        {
             var colors = new[] { Theme.Dim, Theme.Text, Theme.Muted, Theme.Green, Theme.Yellow, Theme.Red };
             Func<Color, int> ci = c => { for (int i = 0; i < colors.Length; i++) if (colors[i].ToArgb() == c.ToArgb()) return i + 1; return 2; };
             var sb = new StringBuilder(tail.Count * 90 + 512);
@@ -248,10 +303,7 @@ namespace NetProbe
                 sb.Append(@"\cf" + (it.Item2 == LogLevel.Poll ? ci(Theme.Muted) : ci(Theme.Text)) + " ").Append(RtfEsc(it.Item3)).Append(@"\par ");
             }
             sb.Append("}");
-            Native.SendMessage(logBox.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW off
-            try { logBox.Rtf = sb.ToString(); logBox.SelectionStart = logBox.TextLength; logBox.ScrollToCaret(); }
-            finally { Native.SendMessage(logBox.Handle, 0x000B, (IntPtr)1, IntPtr.Zero); logBox.Invalidate(); }
-            shownLines = tail.Count;
+            return sb.ToString();
         }
         int shownLines;
 

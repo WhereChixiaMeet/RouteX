@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -315,8 +315,19 @@ namespace NetProbe
                     foreach (var bd in TgBalancer.For(dc))
                     {
                         var domain = "kws" + dc + "." + bd;
-                        try { ws = await TgWs.Connect(domain, domain, 10, TgConst.WsPath, null, !cfg.DisableSecure, cfg.BufferSize).ConfigureAwait(false); chosen = bd; break; }
-                        catch (Exception ex) { TgLog.Wn("[" + label + "] DC" + dc + mt + " CF proxy failed: " + TgNetUtil.Err(ex)); }
+                        if (!isTest && !TgBalancer.CanConnect(domain)) continue;
+                        try
+                        {
+                            ws = await TgWs.Connect(domain, domain, 10, TgConst.WsPath, null, !cfg.DisableSecure, cfg.BufferSize).ConfigureAwait(false);
+                            if (!isTest) TgBalancer.NoteConnectionSuccess(domain);
+                            chosen = bd;
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (!isTest) TgBalancer.NoteConnectionFailure(domain);
+                            TgLog.Wn("[" + label + "] DC" + dc + mt + " CF proxy failed: " + TgNetUtil.Err(ex));
+                        }
                     }
                     if (ws == null) continue;
                     if (chosen != null && TgBalancer.SetFor(dc, chosen)) TgLog.I("[" + label + "] Switched active CF domain");
