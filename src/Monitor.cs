@@ -65,6 +65,7 @@ namespace NetProbe
         public event Action<ChannelMonitor, ProbeResult> Sample;
         public Func<Prober> GetProber;
         public Func<Settings> GetSettings;
+        public Func<bool> CanProbe;
         public volatile bool Paused;
         public double EffectiveIntervalMs;
         public int ConsecutiveFails;
@@ -106,7 +107,7 @@ namespace NetProbe
                 var st = GetSettings();
                 double rate = Math.Max(Settings.MinPollRate, Math.Min(st.MaxPollRate, Key == "direct" ? st.DirectPollRate : st.PollRate));
                 double interval = Math.Max(Settings.MinIntervalMs, 1000.0 / rate);
-                if (Paused) { wake.WaitOne(500); continue; }
+                if (Paused || CanProbe?.Invoke() == false) { wake.WaitOne(500); continue; }
                 var t0 = DateTime.Now;
                 if (Passive != null && st.ProbePassive && (NeedLatencySamples==null||!NeedLatencySamples()) && ConsecutiveFails == 0 && (t0 - lastActive).TotalSeconds < st.ProbeIdleSec)
                 {
@@ -114,6 +115,7 @@ namespace NetProbe
                     try { fs = Passive(); } catch { }
                     if (fs == TunnelFlowState.Flowing || fs == TunnelFlowState.Idle)
                     {
+                        if (CanProbe?.Invoke() == false) continue;
                         EffectiveIntervalMs = interval;
                         var ps = PassiveSample; if (ps != null) try { ps(this, fs); } catch { }
                         wake.WaitOne((int)Math.Max(200, interval - (DateTime.Now - t0).TotalMilliseconds));
@@ -126,11 +128,12 @@ namespace NetProbe
                 {
                     TunnelFlowState fs = TunnelFlowState.Unavailable;
                     try { fs = Passive(); } catch { }
-                    if (fs == TunnelFlowState.Flowing) { var ps = PassiveSample; if (ps != null) try { ps(this, fs); } catch { } }
+                    if (fs == TunnelFlowState.Flowing && CanProbe?.Invoke() != false) { var ps = PassiveSample; if (ps != null) try { ps(this, fs); } catch { } }
                 }
                 // Settings changes can wake the loop; waking must not bypass the
                 // request interval. Use monotonic time, independent of clock changes.
                 if(lastRequestAt>=0){double remaining=interval-(requestClock.Elapsed.TotalMilliseconds-lastRequestAt);if(remaining>0){wake.WaitOne((int)Math.Ceiling(remaining));continue;}}
+                if (CanProbe?.Invoke() == false) continue;
                 lastRequestAt=requestClock.ElapsedMilliseconds;
                 var urls = st.ProbeUrls();
                 bool rotate = Rotate == null || Rotate();
@@ -140,9 +143,10 @@ namespace NetProbe
                 try { r = GetProber().Http(url, st.TimeoutSec); }
                 catch (Exception ex) { r = new ProbeResult { Error = ex.Message }; }
                 if(r==null)r=new ProbeResult{Error="Probe returned no result"};
+                if (CanProbe?.Invoke() == false) continue;
                 r.TargetUrl=url;endpoints.Report(url,r.Ok,requestClock.Elapsed.TotalSeconds);
                 if (!running || mine != Volatile.Read(ref generation)) break;
-                if (Paused) continue; // результат во время теста скорости не учитываем
+                if (Paused) continue;
                 Stats.Add(r);
                 ConsecutiveFails = r.Ok ? 0 : ConsecutiveFails + 1;
                 // одиночный сбой — сразу перепроверяем с обычным интервалом; реже опрашиваем только когда связи нет на самом деле

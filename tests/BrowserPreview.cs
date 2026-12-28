@@ -191,6 +191,22 @@ class BrowserPreview
                 try{for(int kick=0;kick<160;kick++){monitor.Kick();await Task.Delay(20);}}finally{monitor.Stop();}
                 lock(prober.Calls){Console.WriteLine("Probe timestamps: "+string.Join(",",prober.Calls));if(prober.Calls.Count<2)throw new Exception("Monitor did not make enough test requests");for(int i=1;i<prober.Calls.Count;i++)if(prober.Calls[i]-prober.Calls[i-1]<1429)throw new Exception("Kick bypassed the polling cap");}
                 Console.WriteLine("PASS repeated settings wakes cannot bypass the request interval (offline prober)");
+                var vpnProbe=new CountingProber();var directProbe=new CountingProber();int vpnEnabled=0;
+                var gatedVpn=new ChannelMonitor("vpn"){GetSettings=()=>limits,GetProber=()=>vpnProbe,CanProbe=()=>System.Threading.Volatile.Read(ref vpnEnabled)!=0};
+                var unguardedDirect=new ChannelMonitor("direct"){GetSettings=()=>limits,GetProber=()=>directProbe};
+                gatedVpn.Start();unguardedDirect.Start();
+                try {
+                    await Task.Delay(1800);
+                    lock(vpnProbe.Calls)if(vpnProbe.Calls.Count!=0)throw new Exception("Disconnected VPN sent a probe");
+                    lock(directProbe.Calls)if(directProbe.Calls.Count<2)throw new Exception("Direct stopped while VPN was disconnected");
+                    System.Threading.Volatile.Write(ref vpnEnabled,1);gatedVpn.Kick();
+                    await Task.Delay(300);
+                    lock(vpnProbe.Calls)if(vpnProbe.Calls.Count!=1)throw new Exception("VPN probes did not resume on connection");
+                    System.Threading.Volatile.Write(ref vpnEnabled,0);gatedVpn.Kick();
+                    await Task.Delay(1600);
+                    lock(vpnProbe.Calls)if(vpnProbe.Calls.Count!=1)throw new Exception("VPN probes continued after disconnect");
+                } finally { gatedVpn.Stop();unguardedDirect.Stop(); }
+                Console.WriteLine("PASS disconnected VPN sends no probes while Direct keeps measuring");
                 var foregroundProber=new CountingProber();int visibleLatency=1;
                 var liveMonitor=new ChannelMonitor("vpn"){GetSettings=()=>limits,GetProber=()=>foregroundProber,Passive=()=>TunnelFlowState.Flowing,NeedLatencySamples=()=>System.Threading.Volatile.Read(ref visibleLatency)==1};
                 limits.ProbePassive=true;limits.ProbeIdleSec=30;liveMonitor.Start();
@@ -213,6 +229,11 @@ class BrowserPreview
                 Console.WriteLine("PASS palette stays intact across themes, switches instantly, and resets");
                 var formSettings=(Settings)typeof(MainForm).GetField("st",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).GetValue(form);formSettings.Notify=false;formSettings.DownAfterFails=3;typeof(MainForm).GetField("bgProbe",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).SetValue(form,false);
                 var failureMonitor=new ChannelMonitor("vpn"){GetSettings=()=>limits,GetProber=()=>prober};failureMonitor.Start();
+                const System.Reflection.BindingFlags privateInstance=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+                var xray=(XrayManager)typeof(MainForm).GetField("xm",privateInstance).GetValue(form);
+                var publicIps=(System.Collections.IDictionary)typeof(MainForm).GetField("pubIps",privateInstance).GetValue(form);
+                publicIps["vpn"].GetType().GetField("At").SetValue(publicIps["vpn"],DateTime.Now);
+                xray.State=XState.Connected;
                 try{
                     var sampleMethod=typeof(MainForm).GetMethod("OnSample",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
                     for(int i=0;i<3;i++)sampleMethod.Invoke(form,new object[]{failureMonitor,new ProbeResult{Ok=false,Error="Test endpoint timeout",TargetUrl="https://primary.invalid/"},new StatsSnapshot()});
@@ -220,8 +241,21 @@ class BrowserPreview
                     if(indicator.Badge!="PROBE UNAVAILABLE"||indicator.Level==Level.Down)throw new Exception("Probe failures falsely report a VPN outage: "+indicator.Badge+" / "+indicator.Level);
                     sampleMethod.Invoke(form,new object[]{failureMonitor,new ProbeResult{Ok=true,Lat=50,TargetUrl="https://secondary.invalid/"},new StatsSnapshot()});
                     if(indicator.Badge!=null)throw new Exception("Alternate success did not clear the probe warning");
-                }finally{failureMonitor.Stop();}
+                    var directCard=(IndicatorCard)typeof(MainForm).GetField("cardDir",privateInstance).GetValue(form);
+                    directCard.Value="26";directCard.Level=Level.Good;
+                    var widget=(WidgetForm)typeof(MainForm).GetField("widget",privateInstance).GetValue(form);
+                    widget.SetRow(1,Level.Good,"26 ms",26);
+                    xray.State=XState.Off;
+                    typeof(MainForm).GetMethod("SyncVpnMonitorDisplay",privateInstance).Invoke(form,null);
+                    sampleMethod.Invoke(form,new object[]{failureMonitor,new ProbeResult{Ok=true,Lat=50},new StatsSnapshot()});
+                    var rows=(MonRow[])typeof(WidgetForm).GetField("rows",privateInstance).GetValue(widget);
+                    if(indicator.Value!="—"||indicator.Unit!=""||indicator.Level!=Level.Off||rows[0].Val!="—"||rows[0].Spark.Count!=0)
+                        throw new Exception("Disconnected VPN retained a stale card or widget sample");
+                    if(directCard.Value!="26"||directCard.Level!=Level.Good||rows[1].Val!="26 ms"||rows[1].Spark.Count!=1)
+                        throw new Exception("VPN disconnect cleared Direct");
+                }finally{xray.State=XState.Off;failureMonitor.Stop();}
                 Console.WriteLine("PASS repeated endpoint failures show a probe warning, not VPN offline; alternate success clears it");
+                Console.WriteLine("PASS disconnect clears VPN card and widget and ignores late samples while retaining Direct");
                 await form.BrowserInterface.EvaluateAsync("location.href='https://example.com/blocked'");await Task.Delay(250);
                 string origin=await form.BrowserInterface.EvaluateAsync("location.origin");if(origin!="\"https://routex.internal\"")throw new Exception("External navigation was not blocked");
                 Console.WriteLine("PASS external navigation remains blocked");

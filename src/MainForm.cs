@@ -16,7 +16,7 @@ namespace NetProbe
 {
     public partial class MainForm : Form
     {
-        public const string Version = "5.1.4";
+        public const string Version = "5.1.5";
         public static bool HadProfileAtLaunch;
         Settings st;
         readonly ChannelMonitor monVpn = new ChannelMonitor("vpn"), monDir = new ChannelMonitor("direct");
@@ -103,6 +103,7 @@ namespace NetProbe
 
             monVpn.GetSettings = monDir.GetSettings = () => st;
             monVpn.GetProber = () => pVpn;
+            monVpn.CanProbe = CanProbeVpn;
             monDir.GetProber = () => pDir;
             monVpn.Sample += OnSampleBg; monDir.Sample += OnSampleBg;
             monVpn.NeedLatencySamples=()=>uiLive&&!bgProbe;
@@ -597,6 +598,7 @@ namespace NetProbe
             widget = NewWidget(false); widget2 = NewWidget(true);
             if (wv) ApplyWidgetVisibility();
             if (MonOn) { foreach (var c in new[] { cardVpn, cardDir }) { c.Level = Level.Wait; c.Value = "…"; } btnMon.Text = Tx("Остановить мониторинг"); btnMon.Primary = false; }
+            SyncVpnMonitorDisplay();
             UpdateInfo(); UpdateTray(); BeginInvoke((Action)UpdateChars);
             ResumeLayout(true);
             Invalidate(true);
@@ -949,6 +951,7 @@ namespace NetProbe
             monVpn.Start(); monDir.Start();
             ApplyMonitorParts();
             foreach (var c in new[] { cardVpn, cardDir }) { c.Level = Level.Wait; c.Value = "…"; }
+            SyncVpnMonitorDisplay();
             btnMon.Text = Tx("Остановить мониторинг"); btnMon.Primary = false; btnMon.Invalidate();
             if (miMonitor != null) miMonitor.Checked = true;
             Logger.Write(LogLevel.Info, Tx("Мониторинг запущен · ") + PollText() + Tx(" на канал"));
@@ -977,6 +980,7 @@ namespace NetProbe
 
         void OnSampleBg(ChannelMonitor m, ProbeResult r)
         {
+            if (m.Key == "vpn" && !CanProbeVpn()) return;
             if (m.Key == "vpn") router.VpnSample(r.Ok, r.Time, r.Ok && r.Ip != "" && r.Ip == chs["direct"].Ip); // вышел с IP «Напрямую» = мимо туннеля
             if (m.Key == "vpn" && r.Ok) TunnelFlow.ProbeOk();
             if (bgProbe)
@@ -1009,6 +1013,49 @@ namespace NetProbe
         static readonly string[] IpServices = { "https://checkip.amazonaws.com/", "https://ifconfig.me/ip", "https://api.ipify.org/" };
         string VpnRouteKey() { return (router.Active ? "r:" + (router.OnBackup ? st.BackupTunnel : st.PrimaryTunnel) : "") + (xm.Active ? "|x:" + st.ActiveServer : ""); }
         bool VpnConnected() { return router.State == RouteState.Vpn || router.State == RouteState.Backup || (!router.Active && xm.State == XState.Connected); }
+        bool CanProbeVpn()
+        {
+            var state = router.State;
+            // A running recovery tunnel still needs probes during a DPI failover or VPN outage.
+            if (router.Active)
+                return router.Wg.Running && (state == RouteState.Vpn || state == RouteState.Backup ||
+                    state == RouteState.VpnDown || state == RouteState.DpiFailover);
+            return xm.State == XState.Connected;
+        }
+
+        void SyncVpnMonitorDisplay()
+        {
+            if (cardVpn == null || cardVpn.IsDisposed) return;
+            if (CanProbeVpn())
+            {
+                if (cardVpn.Unit == "")
+                {
+                    cardVpn.Unit = Tx("мс");
+                    cardVpn.Line1 = "";
+                    cardVpn.Level = MonOn ? Level.Wait : Level.Off;
+                    monVpn.Kick();
+                }
+                return;
+            }
+
+            var vpn = chs["vpn"];
+            bool hadVpnIp = vpn.Ip != "";
+            vpn.Ok = null;
+            vpn.FailRun = 0;
+            vpn.Ip = vpn.Loc = vpn.Colo = "";
+            vpn.Val = "—";
+            vpn.Lv = Level.Off;
+            sameRoute = false;
+            if (cardDir.Badge == Tx("ОДИН МАРШРУТ")) { cardDir.Badge = null; cardDir.Invalidate(); }
+            cardVpn.Value = "—";
+            cardVpn.Unit = cardVpn.Line2 = cardVpn.Line3 = "";
+            cardVpn.Line1 = Tx("Отключено");
+            cardVpn.Badge = null;
+            cardVpn.Level = Level.Off;
+            widget?.SetLevel(0, Level.Off, "—");
+            miniMon?.SetLevel(0, Level.Off, "—");
+            if (hadVpnIp) UpdateInfo();
+        }
         string PubKey(bool vpn) { var d = direct; return vpn ? VpnRouteKey() : (d != null ? d.Id + "|" + d.Ip : "default"); }
         void RefreshPubIp(bool vpn, string key)
         {
@@ -1022,6 +1069,7 @@ namespace NetProbe
                 string ip = "";
                 foreach (var url in IpServices)
                 {
+                    if (vpn && !CanProbeVpn()) break;
                     try
                     {
                         var r = p.Http(url, t);
@@ -1035,7 +1083,7 @@ namespace NetProbe
                     BeginInvoke((Action)(() =>
                     {
                         pi.Busy = false;
-                        if (ip == "" || key != PubKey(vpn)) return;
+                        if (ip == "" || key != PubKey(vpn) || (vpn && !CanProbeVpn())) return;
                         // a VPN answer with the Direct IP went around the tunnel: it is not the VPN's IP
                         if (vpn && (ip == pubIps["direct"].Ip || ip == chs["direct"].Ip)) return;
                         bool chg = pi.Ip != ip || pi.Key != key; pi.Ip = ip; pi.Key = key;
@@ -1050,6 +1098,8 @@ namespace NetProbe
         {
             if (!m.Running || bgProbe || cardVpn == null || cardVpn.IsDisposed) return;
             bool isVpn = m.Key == "vpn";
+            if (isVpn && !CanProbeVpn()) return;
+            if (isVpn) cardVpn.Unit = Tx("мс");
             {
                 var pi = pubIps[m.Key];
                 string key = PubKey(isVpn);
@@ -1184,6 +1234,7 @@ namespace NetProbe
                 else if (s == RouteState.Off && monVpn.Running && !monitoringWanted) StopMonitoring(false);
             }
             if (miConnect != null) miConnect.Text = AnyActive ? Tx("Отключить") : Tx("Подключить");
+            SyncVpnMonitorDisplay();
             UpdateConnectUi();
             UpdateServersUi();
             UpdateModeUi();

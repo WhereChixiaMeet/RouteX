@@ -50,7 +50,7 @@ namespace NetProbe
         void BuildMonitorPage()
         {
             var p = NewPage(Tx("Мониторинг"), Tx("Задержка и потери на обоих маршрутах"));
-            cardVpn = new IndicatorCard { Title = "VPN", Series = Theme.Vpn, Sub = "curl.exe" };
+            cardVpn = new IndicatorCard { Title = "VPN", Series = Theme.Vpn, Sub = "curl.exe", Unit = "", Line1 = Tx("Отключено") };
             cardDir = new IndicatorCard { Title = Tx("Напрямую (без VPN)"), Series = Theme.Direct, Sub = "netprobe-direct.exe" };
             chart = new LatencyChart { Good = st.GoodMs, Warn = st.WarnMs };
             btnMon = new FlatButton(Tx("Запустить мониторинг"), true) { Glyph = "\uE768" };

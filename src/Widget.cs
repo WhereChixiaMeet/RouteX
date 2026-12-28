@@ -72,7 +72,7 @@ namespace NetProbe
             r.Spark.Add(sample); if (r.Spark.Count > 40) r.Spark.RemoveAt(0);
             if (Visible) Invalidate();
         }
-        public void SetLevel(int i, Level lv, string val) { rows[i].Lv = lv; rows[i].Val = val; if (Visible) Invalidate(); }
+        public void SetLevel(int i, Level lv, string val) { rows[i].Lv = lv; rows[i].Val = val; if (lv == Level.Off && i == 0) rows[i].Spark.Clear(); if (Visible) Invalidate(); }
 
         public void EnsureOnScreen(int x, int y)
         {
@@ -186,7 +186,7 @@ namespace NetProbe
             r.Spark.Add(sample); if (r.Spark.Count > 40) r.Spark.RemoveAt(0);
             if (Visible) Invalidate();
         }
-        public void SetLevel(int i, Level lv, string val) { rows[i].Lv = lv; rows[i].Val = val; if (Visible) Invalidate(); }
+        public void SetLevel(int i, Level lv, string val) { rows[i].Lv = lv; rows[i].Val = val; if (lv == Level.Off && i == 0) rows[i].Spark.Clear(); if (Visible) Invalidate(); }
         // после пересборки UI (смена темы/языка) — перенести накопленные точки
         public void CopyFrom(MiniMonitor o)
         {
