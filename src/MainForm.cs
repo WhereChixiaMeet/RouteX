@@ -16,7 +16,7 @@ namespace NetProbe
 {
     public partial class MainForm : Form
     {
-        public const string Version = "5.1.6";
+        public const string Version = "5.1.7";
         public static bool HadProfileAtLaunch;
         Settings st;
         readonly ChannelMonitor monVpn = new ChannelMonitor("vpn"), monDir = new ChannelMonitor("direct");
@@ -104,6 +104,7 @@ namespace NetProbe
             monVpn.GetSettings = monDir.GetSettings = () => st;
             monVpn.GetProber = () => pVpn;
             monVpn.CanProbe = CanProbeVpn;
+            monVpn.GetVpnProbeMode = GetVpnProbeMode;
             monDir.GetProber = () => pDir;
             monVpn.Sample += OnSampleBg; monDir.Sample += OnSampleBg;
             monVpn.NeedLatencySamples=()=>uiLive&&!bgProbe;
@@ -1047,9 +1048,15 @@ namespace NetProbe
 
         void OnSampleBg(ChannelMonitor m, ProbeResult r)
         {
-            if (m.Key == "vpn" && !CanProbeVpn()) return;
-            if (m.Key == "vpn") router.VpnSample(r.Ok, r.Time, r.Ok && r.Ip != "" && r.Ip == chs["direct"].Ip); // вышел с IP «Напрямую» = мимо туннеля
-            if (m.Key == "vpn" && r.Ok) TunnelFlow.ProbeOk();
+            if (m.Key == "vpn")
+            {
+                if (r.VpnMode != GetVpnProbeMode()) return;
+                if (r.VpnMode == VpnProbeMode.Managed)
+                {
+                    router.VpnSample(r.Ok, r.Time, r.Ok && r.Ip != "" && r.Ip == chs["direct"].Ip);
+                    if (r.Ok) TunnelFlow.ProbeOk();
+                }
+            }
             if (bgProbe)
             {
                 // мониторинг выключен: без интерфейса, но в лог (если включено «Опросы в лог»)
@@ -1080,30 +1087,28 @@ namespace NetProbe
         static readonly string[] IpServices = { "https://checkip.amazonaws.com/", "https://ifconfig.me/ip", "https://api.ipify.org/" };
         string VpnRouteKey() { return (router.Active ? "r:" + (router.OnBackup ? st.BackupTunnel : st.PrimaryTunnel) : "") + (xm.Active ? "|x:" + st.ActiveServer : ""); }
         bool VpnConnected() { return router.State == RouteState.Vpn || router.State == RouteState.Backup || (!router.Active && xm.State == XState.Connected); }
-        bool CanProbeVpn()
+        bool CanProbeVpn() { return GetVpnProbeMode() != VpnProbeMode.Disabled; }
+        VpnProbeMode GetVpnProbeMode()
         {
             var state = router.State;
             // A running recovery tunnel still needs probes during a DPI failover or VPN outage.
-            if (router.Active)
-                return router.Wg.Running && (state == RouteState.Vpn || state == RouteState.Backup ||
-                    state == RouteState.VpnDown || state == RouteState.DpiFailover);
-            return xm.State == XState.Connected;
+            if (state != RouteState.Off && router.Wg.Running &&
+                (state == RouteState.Vpn || state == RouteState.Backup || state == RouteState.VpnDown || state == RouteState.DpiFailover))
+                return VpnProbeMode.Managed;
+            if (state == RouteState.Off && xm.State == XState.Connected) return VpnProbeMode.Managed;
+            if (st.ProbeVpnWhenDisconnected && (state == RouteState.Off || state == RouteState.DpiOnly) && xm.State == XState.Off)
+                return VpnProbeMode.External;
+            return VpnProbeMode.Disabled;
         }
 
+        VpnProbeMode? displayedVpnProbeMode;
         void SyncVpnMonitorDisplay()
         {
             if (cardVpn == null || cardVpn.IsDisposed) return;
-            if (CanProbeVpn())
-            {
-                if (cardVpn.Unit == "")
-                {
-                    cardVpn.Unit = Tx("мс");
-                    cardVpn.Line1 = "";
-                    cardVpn.Level = MonOn ? Level.Wait : Level.Off;
-                    monVpn.Kick();
-                }
-                return;
-            }
+            var mode = GetVpnProbeMode();
+            bool probing = mode != VpnProbeMode.Disabled;
+            if (probing && displayedVpnProbeMode == mode && cardVpn.Unit != "") return;
+            displayedVpnProbeMode = mode;
 
             var vpn = chs["vpn"];
             bool hadVpnIp = vpn.Ip != "";
@@ -1111,16 +1116,18 @@ namespace NetProbe
             vpn.FailRun = 0;
             vpn.Ip = vpn.Loc = vpn.Colo = "";
             vpn.Val = "—";
-            vpn.Lv = Level.Off;
+            vpn.Lv = probing && MonOn ? Level.Wait : Level.Off;
             sameRoute = false;
             if (cardDir.Badge == Tx("ОДИН МАРШРУТ")) { cardDir.Badge = null; cardDir.Invalidate(); }
             cardVpn.Value = "—";
-            cardVpn.Unit = cardVpn.Line2 = cardVpn.Line3 = "";
-            cardVpn.Line1 = Tx("Отключено");
+            cardVpn.Unit = probing ? Tx("мс") : "";
+            cardVpn.Line2 = cardVpn.Line3 = "";
+            cardVpn.Line1 = probing ? "" : Tx("Отключено");
             cardVpn.Badge = null;
-            cardVpn.Level = Level.Off;
+            cardVpn.Level = vpn.Lv;
             widget?.SetLevel(0, Level.Off, "—");
             miniMon?.SetLevel(0, Level.Off, "—");
+            if (probing) monVpn.Kick();
             if (hadVpnIp) UpdateInfo();
         }
         string PubKey(bool vpn) { var d = direct; return vpn ? VpnRouteKey() : (d != null ? d.Id + "|" + d.Ip : "default"); }
@@ -1165,7 +1172,7 @@ namespace NetProbe
         {
             if (!m.Running || bgProbe || cardVpn == null || cardVpn.IsDisposed) return;
             bool isVpn = m.Key == "vpn";
-            if (isVpn && !CanProbeVpn()) return;
+            if (isVpn && r.VpnMode != GetVpnProbeMode()) return;
             if (isVpn) cardVpn.Unit = Tx("мс");
             {
                 var pi = pubIps[m.Key];

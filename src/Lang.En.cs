@@ -808,6 +808,7 @@ namespace NetProbe
             { "Прозрачность виджета", "Widget opacity" },
             { "Уведомлять об обрывах, переключениях и восстановлении", "Notify about drops, switches and recovery" },
             { "Запускать мониторинг при старте", "Start monitoring on launch" },
+            { "Измерять задержку VPN при отключённом туннеле RouteX", "Measure VPN latency when RouteX is disconnected" },
             { "Запускать вместе с Windows (планировщик, с правами администратора)", "Launch with Windows (Task Scheduler, with admin rights)" },
             { "Запускать свёрнутым в трей", "Start minimized to tray" },
             { "служба запущена (конфликтует с RouteX)", "service is running (conflicts with RouteX)" },

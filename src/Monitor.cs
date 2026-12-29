@@ -5,6 +5,8 @@ using System.Threading;
 
 namespace NetProbe
 {
+    internal enum VpnProbeMode { Managed, External, Disabled }
+
     public class StatsSnapshot
     {
         public int Count; public double Last = -1, Avg = -1, Min = -1, Max = -1, Jitter = -1, LossPct, Uptime = 100, AvgDns = -1;
@@ -66,6 +68,7 @@ namespace NetProbe
         public Func<Prober> GetProber;
         public Func<Settings> GetSettings;
         public Func<bool> CanProbe;
+        internal Func<VpnProbeMode> GetVpnProbeMode;
         public volatile bool Paused;
         public double EffectiveIntervalMs;
         public int ConsecutiveFails;
@@ -133,7 +136,8 @@ namespace NetProbe
                 // Settings changes can wake the loop; waking must not bypass the
                 // request interval. Use monotonic time, independent of clock changes.
                 if(lastRequestAt>=0){double remaining=interval-(requestClock.Elapsed.TotalMilliseconds-lastRequestAt);if(remaining>0){wake.WaitOne((int)Math.Ceiling(remaining));continue;}}
-                if (CanProbe?.Invoke() == false) continue;
+                var mode = GetVpnProbeMode?.Invoke() ?? VpnProbeMode.Managed;
+                if (mode == VpnProbeMode.Disabled || CanProbe?.Invoke() == false) continue;
                 lastRequestAt=requestClock.ElapsedMilliseconds;
                 var urls = st.ProbeUrls();
                 bool rotate = Rotate == null || Rotate();
@@ -143,7 +147,8 @@ namespace NetProbe
                 try { r = GetProber().Http(url, st.TimeoutSec); }
                 catch (Exception ex) { r = new ProbeResult { Error = ex.Message }; }
                 if(r==null)r=new ProbeResult{Error="Probe returned no result"};
-                if (CanProbe?.Invoke() == false) continue;
+                if (CanProbe?.Invoke() == false || (GetVpnProbeMode != null && GetVpnProbeMode() != mode)) continue;
+                r.VpnMode = mode;
                 r.TargetUrl=url;endpoints.Report(url,r.Ok,requestClock.Elapsed.TotalSeconds);
                 if (!running || mine != Volatile.Read(ref generation)) break;
                 if (Paused) continue;

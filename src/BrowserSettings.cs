@@ -28,6 +28,7 @@ namespace NetProbe
             {"ipv4","TunBlockIpv6"},
             {"stack","TunStack"},
             {"autoMonitor","AutoStartMonitor"},
+            {"probeVpnWhenDisconnected","ProbeVpnWhenDisconnected"},
             {"speedOn","SpeedOn"},
             {"widgetPing","WidgetPing"},
             {"widgetSpeed","WidgetSpeed"},

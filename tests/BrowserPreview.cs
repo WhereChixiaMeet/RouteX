@@ -20,9 +20,10 @@ class BrowserPreview
     }
     sealed class CountingProber : Prober {
         public readonly System.Collections.Generic.List<long> Calls=new System.Collections.Generic.List<long>();
+        public double Latency = -1;
         readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
         public override string Describe{get{return "offline test";}}
-        public override ProbeResult Http(string url,int timeoutSec,bool follow=false,bool discardBody=false,CancelFlag cf=null){lock(Calls)Calls.Add(clock.ElapsedMilliseconds);return new ProbeResult{Ok=true};}
+        public override ProbeResult Http(string url,int timeoutSec,bool follow=false,bool discardBody=false,CancelFlag cf=null){lock(Calls)Calls.Add(clock.ElapsedMilliseconds);return new ProbeResult{Ok=true,Lat=Latency};}
         public override ProbeResult Download(string url,int timeoutSec,CancelFlag cf){throw new NotSupportedException();}
         public override ProbeResult Upload(string url,string file,int timeoutSec,CancelFlag cf){throw new NotSupportedException();}
     }
@@ -271,6 +272,43 @@ class BrowserPreview
                 }finally{xray.State=XState.Off;failureMonitor.Stop();}
                 Console.WriteLine("PASS repeated endpoint failures show a probe warning, not VPN offline; alternate success clears it");
                 Console.WriteLine("PASS disconnect clears VPN card and widget and ignores late samples while retaining Direct");
+                var externalProbe = new CountingProber { Latency = 73 };
+                var vpnMonitor = (ChannelMonitor)typeof(MainForm).GetField("monVpn", privateInstance).GetValue(form);
+                var vpnCard = (IndicatorCard)typeof(MainForm).GetField("cardVpn", privateInstance).GetValue(form);
+                var route = (Router)typeof(MainForm).GetField("router", privateInstance).GetValue(form);
+                var lastManagedReply = route.LastVpnOk;
+                var originalVpnProber = vpnMonitor.GetProber;
+                try
+                {
+                    if (new Settings().ProbeVpnWhenDisconnected) throw new Exception("Opt-in probe is enabled by default");
+                    vpnMonitor.GetProber = () => externalProbe;
+                    vpnMonitor.Start();
+                    await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=settings]').click();document.querySelector('[data-settings-tab=monitoring]').click();document.querySelector('[data-check=probeVpnWhenDisconnected]').click()");
+                    for (int i = 0; i < 80 && vpnCard.Value != "73"; i++) await Task.Delay(50);
+                    if (!Settings.Load().ProbeVpnWhenDisconnected || vpnCard.Value != "73" || vpnCard.Level == Level.Off)
+                        throw new Exception("Monitoring setting did not enable the disconnected VPN probe");
+                    var widget = (WidgetForm)typeof(MainForm).GetField("widget", privateInstance).GetValue(form);
+                    var rows = (MonRow[])typeof(WidgetForm).GetField("rows", privateInstance).GetValue(widget);
+                    if (!rows[0].Val.Contains("73") || route.LastVpnOk != lastManagedReply || xray.State != XState.Off)
+                        throw new Exception("External probe did not update the widget independently of managed VPN state");
+                    await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=monitor]').click()");
+                    for (int i = 0; i < 30; i++)
+                    {
+                        if (await form.BrowserInterface.EvaluateAsync("document.querySelector('.r-probe-card .r-probe-number strong').textContent.includes('73 ms')") == "true") break;
+                        if (i == 29) throw new Exception("Browser Monitor did not display the external VPN latency");
+                        await Task.Delay(100);
+                    }
+                    await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=settings]').click();document.querySelector('[data-settings-tab=monitoring]').click();document.querySelector('[data-check=probeVpnWhenDisconnected]').click()");
+                    for (int i = 0; i < 40 && vpnCard.Level != Level.Off; i++) await Task.Delay(50);
+                    int count; lock (externalProbe.Calls) count = externalProbe.Calls.Count;
+                    await Task.Delay(1600);
+                    lock (externalProbe.Calls)
+                        if (Settings.Load().ProbeVpnWhenDisconnected || vpnCard.Value != "—" || vpnCard.Level != Level.Off ||
+                            rows[0].Val != "—" || rows[1].Val != "26 ms" || count != externalProbe.Calls.Count)
+                            throw new Exception("Disabling external probing did not clear the VPN display and retain Direct");
+                }
+                finally { vpnMonitor.Stop(); vpnMonitor.GetProber = originalVpnProber; }
+                Console.WriteLine("PASS opt-in disconnected VPN latency persists, updates Monitor and widget, and leaves routing health and Direct unchanged");
                 var browserTimer=(System.Windows.Forms.Timer)typeof(MainForm).GetField("browserUpdates",privateInstance).GetValue(form);
                 var sendMeasurements=typeof(MainForm).GetMethod("UpdateBrowserSnapshot",privateInstance);
                 browserTimer.Stop();

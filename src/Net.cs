@@ -91,6 +91,7 @@ namespace NetProbe
     {
         public bool Ok;
         public bool Skipped;
+        internal VpnProbeMode VpnMode;
         public int Code, Exit = -1;
         public double Dns = -1, Connect = -1, Tls = -1, Ttfb = -1, Total = -1, Lat = -1;
         public double SpeedDown, SpeedUp, SizeDown, SizeUp;

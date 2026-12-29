@@ -157,6 +157,7 @@ namespace NetProbe
         public bool PollDefaults34 = false;  // 3.4.1: один раз перевести старое значение по умолчанию 1.0 на новое
         public int TimeoutSec = 5;
         public string ProbeUrl = "https://www.cloudflare.com/cdn-cgi/trace";
+        public bool ProbeVpnWhenDisconnected = false;
         // 3.4.7: опросы по кругу — ProbeUrl (даёт IP и страну), затем эти адреса; один сбойный сайт не роняет VPN
         public bool ProbeRotate = true;
         public string ProbeSpare = "https://www.gstatic.com/generate_204 https://www.google.com/generate_204";

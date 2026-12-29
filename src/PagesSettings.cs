@@ -58,6 +58,7 @@ namespace NetProbe
         DarkCombo cbLang, cbMode, cbAdapter, cbTheme, cbWsLog, cbRetSet;
         ThemedCheck cLock, cLogProbes, cSpeedOn, cWPing, cWSpeed, cWSplit, cSidePing, cSideSpeed, cSpeedChart;
         ThemedCheck cMinTray, cCloseTray, cWidget, cWidgetTop, cNotify, cAutoMon, cAutorun, cStartMin, cLogFile, cWsAdapter;
+        ThemedCheck cProbeVpnWhenDisconnected;
         Slider sOpacity; Label lOpacity, lSvc;
 
         // ---- 3.2: разделы настроек — карточки-модули. Видна одна вкладка; любую карточку можно унести на любую страницу ----
@@ -529,6 +530,7 @@ namespace NetProbe
             cSpeedChart = Ui.Check(Tx("График скорости на вкладке Monitor"), true); check(cSpeedChart);
 
             section(Tx("Мониторинг · канал VPN"));
+            cProbeVpnWhenDisconnected = Ui.Check(Tx("Измерять задержку VPN при отключённом туннеле RouteX"), false); check(cProbeVpnWhenDisconnected);
             tbCurl = Ui.TextBox(); row(Tx("Путь к curl.exe"), tbCurl, null);
             tbProxy = Ui.TextBox(); row(Tx("Прокси для VPN-канала"), tbProxy, null);
             string binDir = Path.Combine(CurlProber.WorkDir, "bin");
@@ -748,6 +750,7 @@ namespace NetProbe
             cLogProbes.Checked = st.LogProbes; cSpeedOn.Checked = st.SpeedOn; cWPing.Checked = st.WidgetPing; cWSpeed.Checked = st.WidgetSpeed; cWSplit.Checked = st.WidgetSplit;
             cSidePing.Checked = st.SidePing; cSideSpeed.Checked = st.SideSpeed; cSpeedChart.Checked = st.SpeedChart;
             cNotify.Checked = st.Notify; cAutoMon.Checked = st.AutoStartMonitor; cAutorun.Checked = st.Autorun; cStartMin.Checked = st.StartMinimized;
+            cProbeVpnWhenDisconnected.Checked = st.ProbeVpnWhenDisconnected;
             UpdateSvc();
         }
 
@@ -765,6 +768,7 @@ namespace NetProbe
             n.MinimizeToTray = cMinTray.Checked; n.CloseToTray = cCloseTray.Checked; n.ShowWidget = cWidget.Checked; n.WidgetTopMost = cWidgetTop.Checked;
             n.WidgetOpacity = (int)sOpacity.Value; n.Notify = cNotify.Checked; n.AutoStartMonitor = cAutoMon.Checked; n.Autorun = cAutorun.Checked;
             n.StartMinimized = cStartMin.Checked;
+            n.ProbeVpnWhenDisconnected = cProbeVpnWhenDisconnected.Checked;
             n.LogProbes = cLogProbes.Checked; n.SpeedOn = cSpeedOn.Checked; n.WidgetPing = cWPing.Checked; n.WidgetSpeed = cWSpeed.Checked; n.WidgetSplit = cWSplit.Checked;
             n.SidePing = cSidePing.Checked; n.SideSpeed = cSideSpeed.Checked; n.SpeedChart = cSpeedChart.Checked;
             if (!n.WidgetPing && !n.WidgetSpeedOn) n.WidgetPing = true;
@@ -814,6 +818,7 @@ namespace NetProbe
             ApplyMonitorParts();
             if (autorunApplied == null || st.Autorun != autorunApplied.Value) { SetAutorun(st.Autorun); autorunApplied = st.Autorun; }
             RefreshAdapters(false);
+            SyncVpnMonitorDisplay();
             monVpn.Kick(); monDir.Kick();
             if (dpiChanged) router.RestartDpi();
             if (themeChanged) { Theme.Apply((ThemeKind)st.Theme); RebuildUi(); SelectPage(PgSettings); }
