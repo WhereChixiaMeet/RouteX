@@ -2,19 +2,19 @@
 
 Secure connections and per-app routing for Windows, with automatic failover, DPI tools, subscriptions, and connection monitoring.
 
-## Interface
+## Install or update
 
-Screenshots use an isolated demo profile. Connection states and measurements are simulated, names and keys are examples, and displayed IP addresses belong to documentation ranges. Click an image to view it at full size.
+Download [**RouteX.exe**](https://github.com/WhereChixiaMeet/RouteX/releases/latest/download/RouteX.exe). In an existing installation, use **Settings → Updates → Check RouteX updates**. Keep the existing `config`, core and theme folders when replacing the executable manually.
+
+RouteX requires Windows 10 or 11, .NET Framework 4.8, Microsoft Edge WebView2 Runtime, and administrator access for TUN, WinDivert and firewall operations. Install or update connection and DPI cores from the app. WireGuard configurations require a separate WireSock installation.
+
+## Interface
 
 | Routing | Subscriptions |
 |:---:|:---:|
 | <a href="docs/images/routex-5.0-routing.png"><img src="docs/images/routex-5.0-routing.png" alt="Routing" width="430"></a> | <a href="docs/images/routex-5.0-subscriptions.png"><img src="docs/images/routex-5.0-subscriptions.png" alt="Subscriptions" width="430"></a> |
-| **Monitor** | **DPI configs** |
-| <a href="docs/images/routex-5.0-monitor.png"><img src="docs/images/routex-5.0-monitor.png" alt="HTTP latency and connection monitoring" width="430"></a> | <a href="docs/images/routex-5.0-dpi.png"><img src="docs/images/routex-5.0-dpi.png" alt="DPI strategy editor" width="430"></a> |
-| **App settings** | **Appearance** |
-| <a href="docs/images/routex-5.0-app.png"><img src="docs/images/routex-5.0-app.png" alt="App startup, widgets, and settings backup" width="430"></a> | <a href="docs/images/routex-5.0-appearance.png"><img src="docs/images/routex-5.0-appearance.png" alt="Themes and custom palette" width="430"></a> |
-| **Engine** | **What's new** |
-| <a href="docs/images/routex-5.0-engine.png"><img src="docs/images/routex-5.0-engine.png" alt="Connection engines and DPI source folder" width="430"></a> | <a href="docs/images/routex-5.0-welcome.png"><img src="docs/images/routex-5.0-welcome.png" alt="Welcome to RouteX 5.0" width="430"></a> |
+
+Screenshots use a demo profile. [Full gallery](docs/screenshots.md)
 
 ## Features
 
@@ -36,21 +36,6 @@ Screenshots use an isolated demo profile. Connection states and measurements are
 
 Hybrid mode is in **Settings → Engine → Sources**. RU sites direct, IPv4-only TUN, DNS controls and the TUN stack are also in Engine. Stack choices are `mixed` and `gvisor`; existing installations keep `mixed`. Disconnect before editing TUN settings and reconnect to apply them.
 
-## Install or update
-
-Download **RouteX.exe** from the [latest release](https://github.com/WhereChixiaMeet/RouteX/releases/latest). Keep the existing `config`, core and theme folders when updating. The canonical application executable is RouteX.exe; data folder names and internal network identities remain compatible with earlier releases.
-
-Requirements: Windows 10/11, .NET Framework 4.8, Microsoft Edge WebView2 Runtime, and administrator access for TUN, WinDivert and firewall operations. Connection and DPI cores can be installed or updated from the app. A separately installed WireSock engine is required for WireGuard configs.
-
-```
-RouteX.exe       main application
-zapret\          default DPI source; a custom folder can be selected
-xray\, singbox\  connection cores
-config\          settings, tunnels, lists, strategies, themes and runtime data
-log\             application logs
-src\             source code and build scripts
-```
-
 ## Monitoring
 
 The latency chart measures HTTP request-to-first-byte time after connection setup; it is not ICMP ping. A failed probe is distinguished from a confirmed connection loss. Polling is capped at 0.7 requests per second per channel; alternates are tried on later scheduled probes instead of retry bursts.
@@ -59,4 +44,6 @@ The latency chart measures HTTP request-to-first-byte time after connection setu
 
 Run `src\build.cmd` with a .NET SDK installed. The build targets .NET Framework 4.8, restores a pinned Microsoft WebView2 SDK from NuGet with SHA-256 verification, and embeds its managed UI libraries and native loaders. The Microsoft Edge WebView2 Runtime must be installed separately. Third-party license notices are in [docs/licenses](docs/licenses).
 
-Older release and executable migration notes remain available in the repository history and release pages.
+## Release history
+
+[Published releases](https://github.com/WhereChixiaMeet/RouteX/releases) · [Release notes](docs/releases) · [Documentation archive](docs/archive)
