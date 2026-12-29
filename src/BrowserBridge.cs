@@ -23,6 +23,7 @@ namespace NetProbe
         bool browserRecoveryAttempted;
         readonly System.Windows.Forms.Timer browserUpdates = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly Lazy<List<string>> browserFonts=new Lazy<List<string>>(FontChoices);
+        static readonly FieldInfo[] BrowserSettingsFields = typeof(Settings).GetFields(BindingFlags.Public | BindingFlags.Instance);
         static readonly string[] BrowserPages = { "routing", "subscriptions", "monitor", "configs", "dpi", "tests", "sites", "logs", "settings", "tg" };
         public Task EnableBrowserInterfaceAsync(){return browserInitialization??(browserInitialization=InitializeBrowserInterfaceAsync());}
         async Task InitializeBrowserInterfaceAsync(bool recovering = false)
@@ -77,7 +78,8 @@ namespace NetProbe
                 {
                     try
                     {
-                        browser.UpdateSnapshot(BrowserSnapshot());
+                        QueueBrowserStorageRefresh();
+                        browser.UpdateSnapshot(BrowserSnapshot(false));
                         await browser.ActivateInterfaceAsync();
                         return;
                     }
@@ -118,7 +120,8 @@ namespace NetProbe
             if (IsDisposed || nativeFallback || browserActivationRunning || !Visible || WindowState == FormWindowState.Minimized) return;
             try
             {
-                browser.UpdateSnapshot(BrowserSnapshot());
+                QueueBrowserStorageRefresh();
+                browser.UpdateSnapshot(BrowserSnapshot(false));
                 browserUpdateFailed = false;
             }
             catch (Exception ex)
@@ -177,10 +180,11 @@ namespace NetProbe
             try{PageFrame pf;if(frames.TryGetValue(curPage,out pf))LayFrame(pf);}catch{}
         }
         public BrowserSurface BrowserInterface { get { return browser; } }
-        object BrowserConfig(string name)
+        object BrowserConfig(TunnelPresentation config)
         {
-            var e = TunnelProto.Load(name);
-            bool wg = !TunnelProto.IsXray(name);
+            string name = config.Name;
+            var e = config.Entry;
+            bool wg = !config.Xray;
             if (!wg && e != null && e.Protocol == "awg")
                 return new {
                     id=name,name,protocol="AmneziaWG",transport="UDP",endpoint=e.Endpoint,
@@ -189,28 +193,57 @@ namespace NetProbe
                 };
             return new {
                 id=name,name,protocol=wg?"WireGuard":(e?.Protocol??"vless").ToUpperInvariant(),
-                transport=wg?"UDP":((e?.Security??"none").ToUpperInvariant()+" · "+(e?.Network??"tcp").ToUpperInvariant()),endpoint=wg?Tunnels.Endpoint(name):e?.Endpoint,
+                transport=wg?"UDP":((e?.Security??"none").ToUpperInvariant()+" · "+(e?.Network??"tcp").ToUpperInvariant()),endpoint=wg?config.RawEndpoint:e?.Endpoint,
                 address=e?.Address??"",port=e?.Port??443,uuid=e?.UserId??"",flow=e?.Flow??"",cipher=e?.Method??"auto",
                 security=e?.Security??"none",sni=e?.Sni??"",fingerprint=e?.Fp??"",publicKey=e?.Pbk??"",shortId=e?.Sid??"",
                 network=e?.Network??"tcp",path=e?.Path??"",host=e?.Host??"",alpn=e?.Alpn??"",spx=e?.Spx??"",xhttpMode=e?.Mode??"auto",
-                insecure=e?.Insecure??false,raw=wg?Tunnels.Read(name):""
+                insecure=e?.Insecure??false,raw=config.Raw
             };
         }
         object BrowserGrid(DataGridView grid)
         {
             return grid.Rows.Cast<DataGridViewRow>().Where(r=>!r.IsNewRow).Select(r=>r.Cells.Cast<DataGridViewCell>().Select(c=>Convert.ToString(c.Value)).ToArray()).ToArray();
         }
-        public object BrowserSnapshot()
+        public object BrowserSnapshot() { return BrowserSnapshot(true); }
+
+        TunnelPresentation[] browserConfigSource;
+        object[] browserConfigRows;
+        volatile bool browserServersDirty;
+        object[] browserServers, browserSubscriptions;
+        object browserArtworkCache;
+
+        object BrowserSnapshot(bool refreshStorage)
         {
+            if (refreshStorage || browserStorage == null)
+            {
+                browserStorage = ReadBrowserStorage(st, browserStorage);
+                browserStorageRevision++;
+            }
+            if (refreshStorage || browserArtworkCache == null) browserArtworkCache = BrowserArtwork();
+            if (browserConfigSource != tunnelPresentation)
+            {
+                browserConfigSource = tunnelPresentation;
+                browserConfigRows = tunnelPresentation.Select(BrowserConfig).ToArray();
+            }
+            if (refreshStorage || browserServers == null || browserServersDirty || curPage == PgServers)
+            {
+                browserServersDirty = false;
+                var subscriptions = ServerStore.Subs.ToArray();
+                var subscriptionIds = new HashSet<string>(subscriptions.Select(s => s.Id));
+                browserServers = ServerStore.Snapshot().Select(s=>new {id=s.Id,name=s.Name,group=ServerStore.GroupName(s.Group),groupId=s.Group,protocol=s.Protocol.ToUpperInvariant(),transport=s.Security.ToUpperInvariant()+" · "+s.Network.ToUpperInvariant(),address=s.Address,port=s.Port,country=s.Country==""?"—":s.Country,latency=s.Delay<0?(object)"—":s.Delay,speed=s.Speed<0?0:Math.Round(s.Speed/8,s.Speed<80?2:1),total=Bytes(s.TotalDown),favorite=s.Favorite,manual=!subscriptionIds.Contains(s.Group)}).ToArray();
+                browserSubscriptions = subscriptions.Select(s=>new {id=s.Id,name=s.Name,url=s.Url}).ToArray();
+            }
+            var storage = browserStorage;
             bool shownActive=AnyActive,shownBusy=router.ConnectPending||xm.ConnectPending||pendingXConnect!=null,shownDpi=router.ManualDpi||router.Dpi.Running,shownMonitoring=MonOn,review=false;
-            string shownVersion=Version,shownStatus=ActiveSource()==Source.Subs?xBoard.State:board.State;
+            var source = DisplaySource();
+            string shownVersion=Version,shownStatus=source==Source.Subs?xBoard.State:board.State;
 #if UI_PREVIEW
             review=true;shownActive=previewVpn;shownBusy=false;shownDpi=previewDpi;shownMonitoring=previewMonitoring;shownVersion=Version+" · UI PREVIEW";shownStatus=previewVpn?"Connected":"Disconnected";
             SeedUiPreviewMeasurements();
             if(!previewVpn||!previewMonitoring){cardVpn.Value="—";cardVpn.Level=Level.Off;}
             if(!previewMonitoring){cardDir.Value="—";cardDir.Level=Level.Off;}
 #endif
-            var settings = typeof(Settings).GetFields(BindingFlags.Public|BindingFlags.Instance).ToDictionary(f=>f.Name,f=>f.GetValue(st));
+            var settings = BrowserSettingsFields.ToDictionary(f=>f.Name,f=>f.GetValue(st));
             Func<IEnumerable<string>,object> entries = list=>list.Select(x=>new {id=x,name=x==ListCard.BuiltIn?"RouteX.Checker":x,builtin=x==ListCard.BuiltIn,icon=BrowserEntryIcon(x)}).ToArray();
             Func<IndicatorCard,object> indicator = c=>new {title=c.Title,sub=c.Sub,value=c.Value,unit=c.Unit,line1=c.Line1,line2=c.Line2,line3=c.Line3,level=(int)c.Level,badge=c.Badge};
             Func<List<double>,double?[]> samples = a=>a.Select(v=>double.IsNaN(v)||double.IsInfinity(v)?(double?)null:v).ToArray();
@@ -220,23 +253,22 @@ namespace NetProbe
                 version=shownVersion,maximized=WindowState==FormWindowState.Maximized,settings,uiPreview=review,paths=new {dpi=st.ZapretPath},activeConfig=router.Active?router.Wg.TunnelName:st.PrimaryTunnel,whatsNew=st.WhatsNewPending==Version&&st.WhatsNewShownFor!=Version,
                 fonts=browserFonts.Value,languages=Tr.Codes.Select((code,i)=>new {id=code,name=Tr.Names[i]}).ToArray(),
                 labels=BrowserLabels(),
-                adapters=adapters.Select(a=>new {id=a.Id,name=a.Name+" · "+a.Ip}).ToArray(),artwork=BrowserArtwork(),
-                cores=new {xray=review||File.Exists(XrayProcess.Exe(st)),singbox=review||File.Exists(SingBoxProcess.Exe(st))},
+                adapters=adapters.Select(a=>new {id=a.Id,name=a.Name+" · "+a.Ip}).ToArray(),artwork=browserArtworkCache,
+                cores=new {xray=review||storage.Xray,singbox=review||storage.SingBox},
                 active=shownActive,busy=shownBusy,locked=TunSettingsLocked||review&&shownActive,
                 dpi=shownDpi,monitoring=shownMonitoring,
-                source=ActiveSource()==Source.Subs?"subscriptions":"configs",
+                source=source==Source.Subs?"subscriptions":"configs",
                 page=curPage>=0&&curPage<BrowserPages.Length?BrowserPages[curPage]:"routing",
-                configs=Tunnels.Names().Select(BrowserConfig).ToArray(),
-                servers=ServerStore.Snapshot().Select(s=>new {id=s.Id,name=s.Name,group=ServerStore.GroupName(s.Group),groupId=s.Group,protocol=s.Protocol.ToUpperInvariant(),transport=s.Security.ToUpperInvariant()+" · "+s.Network.ToUpperInvariant(),address=s.Address,port=s.Port,country=s.Country==""?"—":s.Country,latency=s.Delay<0?(object)"—":s.Delay,speed=s.Speed<0?0:Math.Round(s.Speed/8,s.Speed<80?2:1),total=Bytes(s.TotalDown),favorite=s.Favorite,manual=!ServerStore.Subs.Any(sub=>sub.Id==s.Group)}).ToArray(),
-                subscriptions=ServerStore.Subs.Select(s=>new {id=s.Id,name=s.Name,url=s.Url}).ToArray(),
-                lists=new {include=entries(AppLists.Get(AppLists.HybridApps)),strict=entries(AppLists.Get(AppLists.VpnOnlyApps)),exclude=entries(AppLists.Get(Router.TunExclKey(st)))},
-                profiles=BrowserProfiles(),
-                dpiDomains=string.Join("\n",AppLists.Get(AppLists.DpiDomains)),dpiExclude=string.Join("\n",AppLists.DpiSitesExcl()),
+                configs=browserConfigRows,
+                servers=browserServers,subscriptions=browserSubscriptions,
+                lists=new {include=entries(storage.Include),strict=entries(storage.Strict),exclude=entries(st.RunMode==RouteMode.VpnOnly?storage.VpnExclude:storage.HybridExclude)},
+                profiles=storage.Profiles,
+                dpiDomains=storage.DpiDomains,dpiExclude=storage.DpiExclude,
                 channels=new {vpn=indicator(cardVpn),direct=indicator(cardDir)},
                 chart=new {vpn=latency(chart.HA??chart.A),direct=latency(chart.HB??chart.B),timeVpn=chart.TA.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray(),timeDirect=chart.TB.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray()},
                 speed=new {down=samples(speedChart.Down),up=samples(speedChart.Up),adapter=speedChart.Adapter},
                 currentSpeed=new {download=st.SpeedOn&&speedChart.Down.Count>0?(speedChart.Down.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—",upload=st.SpeedOn&&speedChart.Up.Count>0?(speedChart.Up.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—"},
-                tests=BrowserGrid(grid),sites=BrowserGrid(siteGrid),testRunning=runner!=null,testProgress=prog.Value,progress=progLabel.Text,
+                tests=BrowserGrid(grid),sites=BrowserGrid(siteGrid),siteStatus=siteLabel.Text,siteRunning,testRunning=runner!=null,testProgress=prog.Value,progress=progLabel.Text,
                 logs=BrowserLogRows(),
                 logging=new {errorsOnly=chkErrOnly.Checked,routesOnly=chkRouteOnly.Checked,days=cbLogDay.Items.OfType<DayItem>().Select(d=>new {id=d.Day.Date==DateTime.Today?"today":d.Day.ToString("yyyy-MM-dd"),name=d.ToString()}).ToArray()},
                 monitorInfo=review?"UI preview · simulated values · no VPN connection":infoLabel.Text,routeStatus=shownStatus,routeDetail=review?"xray · Personal config · TUN · Preview":board.Line1,routeDetail2=review?"VPN 52 ms · Direct 12 ms · Switches: 0 · Preview":board.Line2,engine=EngineText(),engineShort=EngineShort(),subscriptionState=review?(shownActive&&st.Source==1?"Connected":"Disconnected"):xBoard.State,subscriptionActive=review?(shownActive&&st.Source==1):xm.State==XState.Connected,
@@ -252,13 +284,63 @@ namespace NetProbe
             if(browserLabelsCache==null||browserLabelsLang!=st.Lang){browserLabelsCache=Tr.Dict("en").GroupBy(p=>p.Value).ToDictionary(g=>g.Key,g=>Tr.Tx(g.First().Key));browserLabelsLang=st.Lang;}
             return browserLabelsCache;
         }
-        string browserProfilesKey;object browserProfilesCache;
-        object BrowserProfiles()
+        sealed class BrowserStorage
         {
-            var names=DpiConfigs.Names();
-            string key=string.Join("|",names.Select(n=>{try{return n+":"+File.GetLastWriteTimeUtc(DpiConfigs.PathOf(n)).Ticks;}catch{return n;}}));
-            if(browserProfilesCache==null||key!=browserProfilesKey){browserProfilesCache=names.Select(n=>new {id=n,name=n,args=DpiConfigs.Read(n)}).ToArray();browserProfilesKey=key;}
-            return browserProfilesCache;
+            public string ProfileKey, DpiDomains, DpiExclude;
+            public object Profiles;
+            public List<string> Include, Strict, HybridExclude, VpnExclude;
+            public bool Xray, SingBox;
+        }
+
+        BrowserStorage browserStorage;
+        int browserStorageRevision;
+        bool browserStoragePending;
+        DateTime browserStorageNextRefresh;
+
+        static BrowserStorage ReadBrowserStorage(Settings settings, BrowserStorage previous)
+        {
+            var names = DpiConfigs.Names();
+            string key = string.Join("|", names.Select(name =>
+            {
+                try { return name + ":" + File.GetLastWriteTimeUtc(DpiConfigs.PathOf(name)).Ticks; }
+                catch { return name; }
+            }));
+            return new BrowserStorage
+            {
+                ProfileKey = key,
+                Profiles = key == previous?.ProfileKey ? previous.Profiles :
+                    names.Select(name => new { id = name, name, args = DpiConfigs.Read(name) }).ToArray(),
+                Include = AppLists.TryRead(AppLists.HybridApps) ?? previous?.Include ?? new List<string>(),
+                Strict = AppLists.TryRead(AppLists.VpnOnlyApps) ?? previous?.Strict ?? new List<string>(),
+                HybridExclude = AppLists.TryRead(AppLists.HybridExcl) ?? previous?.HybridExclude ?? new List<string>(),
+                VpnExclude = AppLists.TryRead(AppLists.VpnOnlyExcl) ?? previous?.VpnExclude ?? new List<string>(),
+                DpiDomains = JoinBrowserList(AppLists.TryRead(AppLists.DpiDomains), previous?.DpiDomains),
+                DpiExclude = JoinBrowserList(AppLists.TryRead(AppLists.DpiOnlyExcl)?.Where(x => !AppLists.IsAppEntry(x) && !AppLists.IsChild(x)), previous?.DpiExclude),
+                Xray = File.Exists(XrayProcess.Exe(settings)),
+                SingBox = File.Exists(SingBoxProcess.Exe(settings))
+            };
+        }
+
+        static string JoinBrowserList(IEnumerable<string> lines, string previous)
+        {
+            return lines == null ? previous ?? "" : string.Join("\n", lines);
+        }
+
+        async void QueueBrowserStorageRefresh()
+        {
+            if (browserStoragePending || DateTime.UtcNow < browserStorageNextRefresh) return;
+            browserStoragePending = true;
+            browserStorageNextRefresh = DateTime.UtcNow.AddSeconds(5);
+            int revision = browserStorageRevision;
+            var previous = browserStorage;
+            var settings = st;
+            try
+            {
+                var next = await Task.Run(() => ReadBrowserStorage(settings, previous));
+                if (!IsDisposed && revision == browserStorageRevision && st == settings) browserStorage = next;
+            }
+            catch (Exception ex) { Logger.Write(LogLevel.Warn, "Interface storage refresh: " + ex.Message); }
+            finally { browserStoragePending = false; }
         }
         DateTime? browserLogDay;
         string browserLogDirectory;

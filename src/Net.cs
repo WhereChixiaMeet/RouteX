@@ -90,6 +90,7 @@ namespace NetProbe
     public class ProbeResult
     {
         public bool Ok;
+        public bool Skipped;
         public int Code, Exit = -1;
         public double Dns = -1, Connect = -1, Tls = -1, Ttfb = -1, Total = -1, Lat = -1;
         public double SpeedDown, SpeedUp, SizeDown, SizeUp;
@@ -104,6 +105,7 @@ namespace NetProbe
         public string PingSource;   // IP источника для ping -S (null = маршрут по умолчанию)
         public abstract string Describe { get; }
         public abstract ProbeResult Http(string url, int timeoutSec, bool follow = false, bool discardBody = false, CancelFlag cf = null);
+        public virtual ProbeResult CheckSite(string url, int timeoutSec, CancelFlag cf) { return Http(url, timeoutSec, true, true, cf); }
         public abstract ProbeResult Download(string url, int timeoutSec, CancelFlag cf);
         public abstract ProbeResult Upload(string url, string file, int timeoutSec, CancelFlag cf);
 
@@ -147,6 +149,7 @@ namespace NetProbe
     {
         public int IpFamily = 2; // 0 — только IPv4, 1 — только IPv6, 2 — как решит система
         public string CurlPath = "curl.exe", BindIp, Proxy;
+        internal string ProxyCredentials;
         public bool ViaShell, NoProxy;
         public static string FmtFile;
 
@@ -204,6 +207,7 @@ namespace NetProbe
             else if (IpFamily == 1) sb.Append(" -6");
             if (!string.IsNullOrEmpty(Proxy)) sb.Append(" -x \"").Append(Proxy).Append('"');
             else if (NoProxy) sb.Append(" --noproxy \"*\"");
+            if (!string.IsNullOrEmpty(ProxyCredentials)) sb.Append(" --proxy-user \"").Append(ProxyCredentials).Append('"');
             sb.Append(" -w @\"").Append(FmtFile).Append('"');
             return sb.ToString();
         }
@@ -212,6 +216,14 @@ namespace NetProbe
         {
             string a = Common(t) + " -H \"Cache-Control: no-cache\"" + (follow ? " -L --max-redirs 5" : "") + (discard ? " -o NUL" : "") + " \"" + url + "\"";
             return Exec(a, t, cf);
+        }
+
+        public override ProbeResult CheckSite(string url, int timeoutSec, CancelFlag cf)
+        {
+            // A site may answer long before its HTML finishes downloading. Curl exit 63
+            // means the sample hit the requested body limit, after receiving the headers.
+            string noProxy = string.IsNullOrEmpty(Proxy) ? " --noproxy \"*\"" : " --noproxy \"\"";
+            return Exec(Common(timeoutSec) + noProxy + " -L --max-redirs 5 --max-filesize 65536 -o NUL \"" + url + "\"", timeoutSec, cf);
         }
 
         // DNS-over-HTTPS lookup done by curl itself (so it runs inside this channel's process)

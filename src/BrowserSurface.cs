@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Threading.Tasks;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -17,6 +18,7 @@ namespace NetProbe
         readonly WebView2 view;
         readonly UiLoadingPanel loading;
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+        Dictionary<string, Tuple<object, string>> sentFields;
         public event Action<Dictionary<string, object>> Command;
         public event Action Ready;
         public bool Loaded { get; private set; }
@@ -130,7 +132,9 @@ namespace NetProbe
                     Ready?.Invoke();
                 }
             };
-            string html = EmbeddedBrowser.Html().Replace("ROUTEX_HOST_INITIAL_JSON", json.Serialize(snapshot).Replace("<", "\\u003c"));
+            string initialState = EncodeSnapshot(snapshot, out var initialFields);
+            sentFields = initialFields;
+            string html = EmbeddedBrowser.Html().Replace("ROUTEX_HOST_INITIAL_JSON", initialState.Replace("<", "\\u003c"));
             documentStream = new MemoryStream(Encoding.UTF8.GetBytes(html),false);
             core.Navigate(DocumentUri);
         }
@@ -139,7 +143,34 @@ namespace NetProbe
             if (!Loaded || IsDisposed) return;
             var core = view.CoreWebView2;
             if (core == null) throw new InvalidOperationException("The WebView2 core became unavailable after the interface loaded.");
-            core.PostWebMessageAsJson(json.Serialize(new { kind = "snapshot", value }));
+            string patch = EncodeSnapshot(value, out var updated);
+            if (patch != null) core.PostWebMessageAsJson("{\"kind\":\"snapshot-patch\",\"value\":" + patch + "}");
+            sentFields = updated;
+        }
+
+        string EncodeSnapshot(object snapshot, out Dictionary<string, Tuple<object, string>> updated)
+        {
+            updated = new Dictionary<string, Tuple<object, string>>(StringComparer.Ordinal);
+            var patch = new StringBuilder("{");
+            foreach (var field in snapshot.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
+            {
+                var value = field.GetValue(snapshot);
+                Tuple<object, string> previous = null;
+                sentFields?.TryGetValue(field.Name, out previous);
+                if (previous != null && ReferenceEquals(previous.Item1, value))
+                {
+                    updated.Add(field.Name, previous);
+                    continue;
+                }
+
+                string encoded = json.Serialize(value);
+                updated.Add(field.Name, Tuple.Create(value, encoded));
+                if (previous != null && encoded == previous.Item2) continue;
+                if (patch.Length > 1) patch.Append(',');
+                patch.Append(json.Serialize(field.Name)).Append(':').Append(encoded);
+            }
+            if (patch.Length == 1) return null;
+            return patch.Append('}').ToString();
         }
         public void Reply(int id, object value, string error = null)
         {

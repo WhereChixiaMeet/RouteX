@@ -295,7 +295,7 @@ namespace NetProbe
             btnEdit.Click += (s, e) => SelectPage(PgSettings);
             btnSitesStop.Click += (s, e) => { if (runner != null) runner.Cf.Cancelled = true; };
             siteProg = new ProgressLine();
-            siteLabel = new Label { AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Small, BackColor = Theme.Bg, Text = Tx("Запрос через оба канала"), AutoEllipsis = true };
+            siteLabel = new Label { AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Small, BackColor = Theme.Bg, Text = "Checks HTTP reachability through each route.", AutoEllipsis = true };
             var card = new CardPanel();
             siteGrid = new DataGridView(); Ui.StyleGrid(siteGrid);
             siteGrid.Columns.Add("s", Tx("САЙТ")); siteGrid.Columns.Add("v", "VPN"); siteGrid.Columns.Add("d", Tx("НАПРЯМУЮ (БЕЗ VPN)")); siteGrid.Columns.Add("r", Tx("ИТОГ"));
@@ -308,7 +308,7 @@ namespace NetProbe
             btnSites.Click += (s, e) =>
             {
                 if (runner != null) return;
-                var sites = st.SiteList();
+                var sites = st.SiteList().Distinct(StringComparer.Ordinal).ToList();
                 siteGrid.Rows.Clear(); siteRes.Clear();
                 foreach (var u in sites) { siteGrid.Rows.Add(Host(u), "…", "…", ""); siteRes[u] = new ProbeResult[2]; }
                 siteRunning = true; btnSites.Enabled = false; btnSitesStop.Enabled = true; siteProg.Value = 0;
@@ -333,10 +333,51 @@ namespace NetProbe
 
         static string Host(string u) { try { return new Uri(u).Host; } catch { return u; } }
 
+        static TestChannel SiteVpnChannel(Settings settings, string executable, bool connected, bool routerTunnel, bool subscriptions)
+        {
+            var channel = new TestChannel { Key = "vpn", Name = "VPN", UnavailableReason = "VPN not connected" };
+            if (!connected) return channel;
+            var probe = new CurlProber { CurlPath = executable, IpFamily = settings.ProbeIpFamily, Proxy = settings.VpnProxy?.Trim() };
+            if (string.IsNullOrEmpty(probe.Proxy) && routerTunnel)
+            {
+                try
+                {
+                    // The running tunnel can have been inherited from an earlier RouteX instance.
+                    // Read the active SOCKS credentials rather than using this process's random login.
+                    var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+                    var runtime = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(Settings.Sub("runtime"), "singbox-tunnel.json")));
+                    var outbound = ((System.Collections.ArrayList)runtime["outbounds"]).OfType<Dictionary<string, object>>()
+                        .Single(o => Convert.ToString(o["tag"]) == "proxy" && Convert.ToString(o["type"]) == "socks");
+                    int port = Convert.ToInt32(outbound["server_port"]);
+                    var user = Convert.ToString(outbound["username"]);
+                    var pass = Convert.ToString(outbound["password"]);
+                    if (Convert.ToString(outbound["server"]) != "127.0.0.1" || port < 1 || port > 65535 ||
+                        !System.Text.RegularExpressions.Regex.IsMatch(user, "^[a-zA-Z0-9]+$") ||
+                        !System.Text.RegularExpressions.Regex.IsMatch(pass, "^[a-zA-Z0-9]+$"))
+                        throw new FormatException("Invalid tunnel proxy");
+                    probe.Proxy = "socks5h://127.0.0.1:" + port;
+                    probe.ProxyCredentials = user + ":" + pass;
+                }
+                catch { channel.UnavailableReason = "VPN proxy settings unavailable"; return channel; }
+            }
+            else if (string.IsNullOrEmpty(probe.Proxy) && subscriptions)
+                probe.Proxy = "socks5h://127.0.0.1:" + settings.SocksPort;
+            channel.P = probe;
+            channel.UnavailableReason = null;
+            return channel;
+        }
+
         void RunTestSites(List<string> sites)
         {
-            var chans = TestChannels(true, true);
-            var r = new TestRunner { St = st.Clone(), Channels = chans };
+            var r = new TestRunner { St = st.Clone() };
+            bool vpnConnected = VpnConnected() && CanProbeVpn();
+            bool routerTunnel = router.Active && router.Wg.IsXray;
+            bool subscriptions = !router.Active && xm.State == XState.Connected;
+            string vpnRoute = VpnRouteKey(), directIp = direct?.Ip;
+            string vpnExe = vpnProbeExe, directExe = directProbeExe;
+            Func<string, bool> available = key => key == "vpn"
+                ? VpnConnected() && CanProbeVpn() && VpnRouteKey() == vpnRoute
+                : directIp != null && direct?.Ip == directIp;
             r.Status = (s, pv) => BeginInvoke((Action)(() => { siteLabel.Text = s; siteProg.Value = pv; }));
             r.PauseMonitors = on => { };
             var t0 = DateTime.Now;
@@ -347,7 +388,16 @@ namespace NetProbe
             {
                 try
                 {
-                    r.Sites(sites, (url, ch, res) => BeginInvoke((Action)(() => SiteResult(sites, url, ch, res))));
+                    r.Channels = new List<TestChannel>
+                    {
+                        SiteVpnChannel(r.St, vpnExe, vpnConnected, routerTunnel, subscriptions),
+                        new TestChannel
+                        {
+                            Key = "direct", Name = Tx("Напрямую"), UnavailableReason = directIp == null ? "No direct adapter" : null,
+                            P = directIp == null ? null : new CurlProber { CurlPath = directExe, BindIp = directIp, NoProxy = true }
+                        }
+                    };
+                    r.Sites(sites, (url, ch, res) => BeginInvoke((Action)(() => SiteResult(sites, url, ch, res))), available);
                 }
                 catch (Exception ex) { Logger.Write(LogLevel.Error, "Sites: " + ex.Message); }
                 BeginInvoke((Action)(() =>
@@ -356,15 +406,13 @@ namespace NetProbe
                     runner = null; siteRunning = false;
                     foreach (var b in testButtons) b.Enabled = true;
                     btnSites.Enabled = true; btnSitesStop.Enabled = false; siteProg.Value = c ? 0 : 1;
-                    int onlyVpn = siteRes.Values.Count(v => v[0] != null && v[1] != null && Reach(v[0]) && !Reach(v[1]));
-                    siteLabel.Text = (c ? Tx("Остановлено.") : Tx("Готово за ") + (int)(DateTime.Now - t0).TotalSeconds + Tx(" с.")) + (onlyVpn > 0 ? "  " + onlyVpn + " site(s) open only through the VPN." : "");
+                    int onlyVpn = siteRes.Values.Count(v => v[0] != null && v[1] != null && !v[1].Skipped && TestRunner.SiteReached(v[0]) && !TestRunner.SiteReached(v[1]));
+                    siteLabel.Text = (c ? Tx("Остановлено.") : Tx("Готово за ") + (int)(DateTime.Now - t0).TotalSeconds + Tx(" с.")) + (onlyVpn > 0 ? "  " + onlyVpn + " site(s) passed only on the VPN route." : "");
                     Logger.Write(LogLevel.Test, Tx("Проверка сайтов завершена") + (onlyVpn > 0 ? Tx(": только через VPN — ") + onlyVpn : ""));
                 }));
             }) { IsBackground = true };
             th.Start();
         }
-
-        static bool Reach(ProbeResult r) { return r.Exit == 0 && r.Code >= 200 && r.Code < 400 || (r.Exit == 0 && r.Code > 0 && r.Code < 500 && r.Code != 403 && r.Code != 451); }
 
         void SiteResult(List<string> sites, string url, string ch, ProbeResult res)
         {
@@ -372,17 +420,21 @@ namespace NetProbe
             var row = siteGrid.Rows[i];
             int ci = ch == "vpn" ? 1 : 2;
             siteRes[url][ci - 1] = res;
-            string txt = res.Exit == 0 && res.Code > 0 ? "HTTP " + res.Code + "  ·  " + F0(res.Ttfb) + Tx(" мс") : "✗ " + (res.Error.Length > 60 ? res.Error.Substring(0, 60) : res.Error);
+            bool answered = TestRunner.SiteAnswered(res);
+            string txt = answered ? "HTTP " + res.Code + "  ·  " + F0(res.Ttfb) + Tx(" мс") :
+                (res.Skipped ? "" : "✗ ") + (res.Error.Length > 60 ? res.Error.Substring(0, 60) : res.Error);
             row.Cells[ci].Value = txt;
-            row.Cells[ci].Style.ForeColor = Reach(res) ? Theme.Text : res.Exit == 0 ? Theme.Yellow : Theme.Red;
+            row.Cells[ci].Style.ForeColor = res.Skipped ? Theme.Muted : TestRunner.SiteReached(res) ? Theme.Text : answered ? Theme.Yellow : Theme.Red;
             var v = siteRes[url];
             if (v[0] != null && v[1] != null)
             {
-                bool a = Reach(v[0]), b = Reach(v[1]);
-                string verdict = a && b ? Tx("Открывается везде") : a ? Tx("Только через VPN") : b ? Tx("Только без VPN") : Tx("Недоступен");
+                bool a = TestRunner.SiteReached(v[0]), b = TestRunner.SiteReached(v[1]);
+                string verdict = v[0].Skipped ? (v[1].Skipped ? "Not tested" : "VPN not tested") : v[1].Skipped ? "Direct not tested" :
+                    a && b ? Tx("Открывается везде") : a ? Tx("Только через VPN") : b ? Tx("Только без VPN") :
+                    TestRunner.SiteAnswered(v[0]) || TestRunner.SiteAnswered(v[1]) ? "HTTP error" : "No response";
                 row.Cells[3].Value = verdict;
-                row.Cells[3].Style.ForeColor = a && b ? Theme.Green : a || b ? Theme.Orange : Theme.Red;
-                if (a != b) Logger.Write(LogLevel.Warn, Host(url) + ": " + verdict.ToLower());
+                row.Cells[3].Style.ForeColor = v[0].Skipped || v[1].Skipped ? Theme.Muted : a && b ? Theme.Green : a || b ? Theme.Orange : Theme.Red;
+                if (!v[0].Skipped && !v[1].Skipped && a != b) Logger.Write(LogLevel.Warn, Host(url) + ": " + verdict.ToLower());
             }
         }
 

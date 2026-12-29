@@ -13,7 +13,7 @@ using static NetProbe.Tr;
 
 namespace NetProbe
 {
-    public class TestChannel { public string Key, Name; public Prober P; public string BindIp; }
+    public class TestChannel { public string Key, Name; public Prober P; public string BindIp, UnavailableReason; }
 
     public class ChannelResult
     {
@@ -399,7 +399,33 @@ namespace NetProbe
         }
 
         // ---------- Site availability ----------
-        public void Sites(List<string> sites, Action<string, string, ProbeResult> onResult)
+        public static bool SiteAnswered(ProbeResult result)
+        {
+            return !result.Skipped && result.Code > 0 &&
+                (result.Exit == 0 || result.Exit == 63 || (result.Exit == 28 && result.Code >= 200 && result.Code < 300));
+        }
+
+        public static bool SiteReached(ProbeResult result) { return SiteAnswered(result) && result.Code >= 200 && result.Code < 400; }
+
+        ProbeResult CheckSite(string url, TestChannel channel, Func<string, bool> available)
+        {
+            if (channel.P == null || !available(channel.Key))
+                return new ProbeResult { Skipped = true, Error = channel.UnavailableReason ?? "Route changed before the check" };
+
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var address) || (address.Scheme != "https" && address.Scheme != "http"))
+                return new ProbeResult { Skipped = true, Error = "Invalid web address" };
+
+            string requestUrl = address.AbsoluteUri.Replace("\"", "%22");
+            int timeout = Math.Max(12, St.TimeoutSec + 3);
+            var result = channel.P.CheckSite(requestUrl, timeout, Cf);
+            if (!Cancelled && available(channel.Key) && result.Code == 0 &&
+                    (result.Exit == 6 || result.Exit == 7 || result.Exit == 28 || result.Exit == 56))
+                result = channel.P.CheckSite(requestUrl, timeout, Cf);
+
+            return available(channel.Key) ? result : new ProbeResult { Skipped = true, Error = "Route changed during the check" };
+        }
+
+        public void Sites(List<string> sites, Action<string, string, ProbeResult> onResult, Func<string, bool> available)
         {
             var queue = new Queue<Tuple<string, TestChannel>>();
             foreach (var s in sites) foreach (var c in Channels) queue.Enqueue(Tuple.Create(s, c));
@@ -413,7 +439,7 @@ namespace NetProbe
                     {
                         Tuple<string, TestChannel> job;
                         lock (queue) { if (queue.Count == 0) return; job = queue.Dequeue(); }
-                        var r = job.Item2.P.Http(job.Item1, St.TimeoutSec + 3, true, true, Cf);
+                        var r = CheckSite(job.Item1, job.Item2, available);
                         if (Cancelled) return;
                         onResult(job.Item1, job.Item2.Key, r);
                         int d = Interlocked.Increment(ref done);

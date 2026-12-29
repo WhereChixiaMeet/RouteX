@@ -165,6 +165,7 @@ namespace NetProbe
             var n = lbTun.SelectedItem; if (n == null || CurProto == "wireguard") return;
             var e = XrFromForm();
             TunnelProto.Save(n, e);
+            RefreshTunnelPresentation();
             string miss = TunnelProto.Missing(e);
             lXrInfo.Text = miss ?? (Tx("Сохранено") + " · " + e.Transport + " · " + e.Endpoint); lXrInfo.ForeColor = miss != null ? Theme.Yellow : Theme.Muted;
             if (router.Active && (n == st.PrimaryTunnel || n == st.BackupTunnel) && miss == null) router.Reapply();
@@ -178,6 +179,7 @@ namespace NetProbe
             var n = lbTun.SelectedItem; if (n == null) return;
             if (Tunnels.Exists(n) && !TunnelProto.IsXray(n)) Tunnels.Delete(n);
             TunnelProto.Save(n, e);
+            RefreshTunnelPresentation();
             ShowProtoEditor(n);
             Logger.Write(LogLevel.Info, Tx("Туннель «") + n + Tx("» заполнен из ссылки: ") + e.Transport + " · " + e.Endpoint);
         }
@@ -195,6 +197,7 @@ namespace NetProbe
                 if (Notice.Show(this, Tx("Сменить протокол"), Tx("Туннель «") + n + Tx("» станет WireGuard; поля VLESS/VMess/Trojan будут удалены."), new[] { Tx("Сменить"), Tx("Отмена") }, null, out d) != 0) { ShowProtoEditor(n); return; }
                 try { System.IO.File.Delete(TunnelProto.JsonPath(n)); } catch { }
                 Tunnels.Write(n, "[Interface]\r\nPrivateKey = \r\nAddress = \r\nMTU = 1420\r\n\r\n[Peer]\r\nPublicKey = \r\nEndpoint = \r\nAllowedIPs = 0.0.0.0/0, ::/0\r\nPersistentKeepalive = 25\r\n");
+                RefreshTunnelPresentation();
                 LoadTunnel(); return;
             }
             if (!wasX)
@@ -212,6 +215,7 @@ namespace NetProbe
                 if (p != "vless") { e.Flow = ""; if (e.Security == "reality") e.Security = "tls"; }
                 TunnelProto.Save(n, e);
             }
+            RefreshTunnelPresentation();
             ShowProtoEditor(n);
             UpdateModeUi();
         }

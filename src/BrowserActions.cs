@@ -202,11 +202,11 @@ namespace NetProbe
                 // AmneziaWG: the same text editor; the AWG parameters stay as written
                 var awgEntry=TunnelProto.Load(name);string awgErr=null;
                 if(awgEntry==null||!AmneziaLink.SetText(awgEntry,text,out awgErr))throw new ArgumentException(awgEntry==null?"Unknown tunnel protocol":awgErr);
-                TunnelProto.Save(name,awgEntry);return null;
+                TunnelProto.Save(name,awgEntry);RefreshTunnelPresentation();return null;
             }
             if(field=="raw"){
                 if(TunnelProto.IsXray(name))throw new ArgumentException("Text editor is for WireGuard");
-                if(text.IndexOf("[Interface]",StringComparison.OrdinalIgnoreCase)<0||text.IndexOf("[Peer]",StringComparison.OrdinalIgnoreCase)<0)throw new ArgumentException("WireGuard requires [Interface] and [Peer]");Tunnels.Write(name,text);return null;
+                if(text.IndexOf("[Interface]",StringComparison.OrdinalIgnoreCase)<0||text.IndexOf("[Peer]",StringComparison.OrdinalIgnoreCase)<0)throw new ArgumentException("WireGuard requires [Interface] and [Peer]");Tunnels.Write(name,text);RefreshTunnelPresentation();return null;
             }
             var entry=TunnelProto.Load(name);if(entry==null)throw new ArgumentException("Unknown tunnel protocol");
             if(entry.Protocol=="awg")throw new ArgumentException("AmneziaWG tunnels are edited as text");

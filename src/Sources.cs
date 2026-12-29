@@ -29,6 +29,40 @@ namespace NetProbe
         int TunnelCount { get { try { return Tunnels.Names().Count; } catch { return 0; } } }
         bool HasSubs { get { try { return ServerStore.Snapshot().Count > 0; } catch { return false; } } }
 
+        sealed class TunnelPresentation
+        {
+            public string Name, Raw, RawEndpoint;
+            public bool Xray;
+            public ServerEntry Entry;
+        }
+        TunnelPresentation[] tunnelPresentation = Array.Empty<TunnelPresentation>();
+
+        void RefreshTunnelPresentation(IEnumerable<string> names = null)
+        {
+            tunnelPresentation = (names ?? Tunnels.Names()).Select(name =>
+            {
+                bool xray = TunnelProto.IsXray(name);
+                return new TunnelPresentation
+                {
+                    Name = name, Xray = xray,
+                    Entry = xray ? TunnelProto.Load(name) : null,
+                    Raw = xray ? "" : Tunnels.Read(name),
+                    RawEndpoint = xray ? "" : Tunnels.Endpoint(name)
+                };
+            }).ToArray();
+        }
+
+        Source DisplaySource() { return ConnectionSources.Resolve(st.HybridMode, tunnelPresentation.Length, HasSubs ? 1 : 0, st.Source); }
+        TunnelPresentation DisplayTunnel(string name) { return tunnelPresentation.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)); }
+        string DisplayEngineName(string name)
+        {
+            var tunnel = DisplayTunnel(name);
+            if (tunnel?.Xray != true) return "WireSock";
+            string protocol = tunnel.Entry?.Protocol ?? "vless";
+            if (protocol == "awg") return "AmneziaWG · mihomo";
+            return (protocol == "vmess" ? "VMess" : protocol == "trojan" ? "Trojan" : "VLESS") + " · xray";
+        }
+
         Source ActiveSource()
         {
             return ConnectionSources.Resolve(st.HybridMode,TunnelCount,HasSubs?1:0,st.Source);
@@ -54,17 +88,18 @@ namespace NetProbe
         // движок VPN-канала для Монитора: подписка — тип сервера из xray (vless+reality …), туннель — протокол Primary VPN
         string EngineText()
         {
-            bool subs = xm.Active && !router.Active || !router.Active && ActiveSource() == Source.Subs;
+            bool subs = !router.Active && (xm.Active || DisplaySource() == Source.Subs);
             if (subs)
             {
                 var cur = ServerStore.Find(st.ActiveServer);
                 return cur != null ? cur.Transport.ToUpperInvariant().Replace("+", " · ") + " · xray" : "xray";
             }
-            if (ActiveSource() == Source.None) return Tx("нет источника");
+            if (DisplaySource() == Source.None) return Tx("нет источника");
             string t = router.Active && router.OnBackup ? st.BackupTunnel : st.PrimaryTunnel;
             if (string.IsNullOrEmpty(t)) return Tx("туннель не выбран");
-            if (TunnelProto.IsAwg(t)) return "AMNEZIAWG · mihomo TUN";
-            if (TunnelProto.IsXray(t)) { var e = TunnelProto.Load(t); return (e != null ? e.Transport.ToUpperInvariant().Replace("+", " · ") : TunnelProto.Names[TunnelProto.IndexOf(t)].ToUpperInvariant()) + " · xray TUN"; }
+            var config = DisplayTunnel(t);
+            if (config?.Entry?.Protocol == "awg") return "AMNEZIAWG · mihomo TUN";
+            if (config?.Xray == true) return (config.Entry?.Transport.ToUpperInvariant().Replace("+", " · ") ?? "VLESS") + " · xray TUN";
             return "WIREGUARD · WireSock";
         }
 
@@ -72,16 +107,17 @@ namespace NetProbe
         // card keeps the full transport / security / engine line from EngineText
         string EngineShort()
         {
-            bool subs = xm.Active && !router.Active || !router.Active && ActiveSource() == Source.Subs;
+            bool subs = !router.Active && (xm.Active || DisplaySource() == Source.Subs);
             string proto = null;
             if (subs) { var cur = ServerStore.Find(st.ActiveServer); proto = cur != null ? cur.Protocol : null; }
             else
             {
-                if (ActiveSource() == Source.None) return "";
+                if (DisplaySource() == Source.None) return "";
                 string t = router.Active && router.OnBackup ? st.BackupTunnel : st.PrimaryTunnel;
                 if (string.IsNullOrEmpty(t)) return "";
-                if (!TunnelProto.IsXray(t)) return "WireGuard";
-                var e = TunnelProto.Load(t); proto = e != null ? e.Protocol : null;
+                var config = DisplayTunnel(t);
+                if (config?.Xray != true) return "WireGuard";
+                proto = config.Entry?.Protocol;
             }
             switch ((proto ?? "").ToLowerInvariant())
             {

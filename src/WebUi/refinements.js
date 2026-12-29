@@ -60,7 +60,7 @@ async function prepareRevealSteps(background){
  if(state.background){const image=new Image();image.src=state.background;pending.push(image.decode().catch(()=>{}));}
  await Promise.race([Promise.all(pending),new Promise(resolve=>setTimeout(resolve,2000))]);
  if(!background)await twoFrames();
- if(queuedSnapshot){const snapshot=queuedSnapshot;queuedSnapshot=null;applyingSnapshot=true;absorb(snapshot);structuralSnapshot=snapshotStructure(snapshot);render();applyingSnapshot=false;if(!background)await twoFrames();}
+ if(queuedSnapshot){const snapshot=queuedSnapshot;queuedSnapshot=null;queuedStructureChange=false;queuedMeasurementsOnly=true;applyingSnapshot=true;absorb(snapshot);structuralSnapshot=snapshotStructure(snapshot);render();applyingSnapshot=false;if(!background)await twoFrames();}
  
 }
 window.routexBeginReveal=function(background=false){if(revealed)return;revealed=true;if(background){startupOverlay.remove();window.routexStartupSettled=true;return;}const colors=getComputedStyle(app);for(const key of ['--rx-bg','--rx-text','--rx-muted','--rx-accent'])startupOverlay.style.setProperty(key,colors.getPropertyValue(key));

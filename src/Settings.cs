@@ -572,7 +572,9 @@ namespace NetProbe
 
         static string FileOf(string key) { return key == DpiDomains ? Path.Combine(ZapretLists, "list-general-user.txt") : Path.Combine(Settings.Sub("lists"), key + ".txt"); }
 
-        public static List<string> Get(string key)
+        public static List<string> Get(string key) { return TryRead(key) ?? new List<string>(); }
+
+        internal static List<string> TryRead(string key)
         {
             lock (lk)
             {
@@ -582,7 +584,7 @@ namespace NetProbe
                     if (!File.Exists(f)) return new List<string>();
                     return File.ReadAllLines(f, Encoding.UTF8).Select(x => x.Trim()).Where(x => x.Length > 0 && !x.StartsWith("#") && x != Placeholder).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                 }
-                catch { return new List<string>(); }
+                catch { return null; }
             }
         }
 

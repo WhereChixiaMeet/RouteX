@@ -16,7 +16,7 @@ namespace NetProbe
 {
     public partial class MainForm : Form
     {
-        public const string Version = "5.1.5";
+        public const string Version = "5.1.6";
         public static bool HadProfileAtLaunch;
         Settings st;
         readonly ChannelMonitor monVpn = new ChannelMonitor("vpn"), monDir = new ChannelMonitor("direct");
@@ -145,7 +145,7 @@ namespace NetProbe
 #if WEB_UI
             UiStartupTiming.Mark("adapters ready");
 #endif
-            refreshTimer.Tick += (s, e) => RefreshAdapters(false);
+            refreshTimer.Tick += (s, e) => QueueAdapterRefresh();
             refreshTimer.Start();
             uiTimer.Tick += (s, e) => OnUiTick();
             uiTimer.Start();
@@ -157,7 +157,7 @@ namespace NetProbe
             // postpone the restart"). With the speed monitor switched off in Settings both protections silently stopped.
             // The counters are only read once a second; nothing is sent. "Speed monitor" now only hides the numbers.
             SpeedMeter.Start();
-            NetworkChange.NetworkAddressChanged += (s, e) => { if (IsHandleCreated) try { BeginInvoke((Action)(() => RefreshAdapters(false))); } catch { } };
+            NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
         }
 
         // Первый запуск: переносим стратегии из zapret и туннели/правила из TunnlTo
@@ -587,6 +587,7 @@ namespace NetProbe
             foreach (var c in old) c.Dispose();
             BuildUi();
 #if WEB_UI
+            browserArtworkCache = null;
             if (WebUiShown) { if(browser.Parent!=this)Controls.Add(browser); browser.BringToFront(); side.Visible = content.Visible = false; RefreshChrome(); }
 #endif
             chart.A.AddRange(a); chart.B.AddRange(b); chart.TA.AddRange(ta); chart.TB.AddRange(tb); chart.Invalidate();
@@ -770,9 +771,9 @@ namespace NetProbe
         }
 
         // ================= Adapters / probers =================
-        string ResolveCurl()
+        string ResolveCurl(string configuredPath)
         {
-            string c = (st.CurlPath ?? "").Trim();
+            string c = configuredPath.Trim();
             if (c == "" || c.Equals("curl.exe", StringComparison.OrdinalIgnoreCase) || c.Equals("curl", StringComparison.OrdinalIgnoreCase))
             {
                 string local = Path.Combine(Settings.Root, "curl.exe");
@@ -794,13 +795,44 @@ namespace NetProbe
             string z = ZapretRunner.Check(st.ZapretPath); if (z != null) Logger.Write(LogLevel.Warn, z);
         }
 
+        int adapterRefreshPending, adapterRefreshGeneration;
+        void OnNetworkAddressChanged(object sender, EventArgs e) { QueueAdapterRefresh(); }
+
+        void QueueAdapterRefresh()
+        {
+            if (!IsHandleCreated || IsDisposed || Interlocked.Exchange(ref adapterRefreshPending, 1) != 0) return;
+            int generation = Volatile.Read(ref adapterRefreshGeneration);
+            string preferred = st.DirectInterface;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    var list = Adapters.List();
+                    var selected = Adapters.PickDirect(list, preferred);
+                    var route = Adapters.DefaultRoute(list);
+                    BeginInvoke((Action)(() =>
+                    {
+                        Interlocked.Exchange(ref adapterRefreshPending, 0);
+                        if (!IsDisposed && generation == adapterRefreshGeneration && preferred == st.DirectInterface)
+                            ApplyAdapters(list, selected, route, false, false);
+                    }));
+                }
+                catch { Interlocked.Exchange(ref adapterRefreshPending, 0); }
+            });
+        }
+
         void RefreshAdapters(bool first)
         {
+            Interlocked.Increment(ref adapterRefreshGeneration);
             var list = Adapters.List();
-            var newDirect = Adapters.PickDirect(list, st.DirectInterface);
-            var newRoute = Adapters.DefaultRoute(list);
+            ApplyAdapters(list, Adapters.PickDirect(list, st.DirectInterface), Adapters.DefaultRoute(list), first, true);
+        }
+
+        void ApplyAdapters(List<AdapterInfo> list, AdapterInfo newDirect, AdapterInfo newRoute, bool first, bool rebuildProbers)
+        {
             string oldIp = direct != null ? direct.Ip : null;
             string oldRoute = defRoute != null ? defRoute.Id : null;
+            bool directChanged = oldIp != newDirect?.Ip || direct?.Id != newDirect?.Id;
             adapters = list; direct = newDirect; defRoute = newRoute;
             if (first || oldIp != (direct != null ? direct.Ip : null))
             {
@@ -809,25 +841,60 @@ namespace NetProbe
             }
             if (!first && oldRoute != (defRoute != null ? defRoute.Id : null))
                 Logger.Write(LogLevel.Warn, Tx("Маршрут по умолчанию изменился → ") + (defRoute != null ? defRoute.Name : Tx("нет")));
-            RebuildProbers();
+            if (first) PrepareProbeExecutables(st.CurlPath ?? "", true);
+            if (rebuildProbers || directChanged) RebuildProbers();
             UpdateInfo();
+        }
+
+        string preparedCurlSetting, vpnProbeExe = "curl.exe", directProbeExe = "curl.exe";
+        bool preparingProbeExecutables;
+
+        void PrepareProbeExecutables(string configuredPath, bool initial = false)
+        {
+            var executable = ResolveCurl(configuredPath);
+            // Две копии curl.exe под разными именами: netprobe-vpn.exe всегда кладётся в туннель, netprobe-direct.exe — нет
+            string vpnExe = MakeCurlCopy(executable, "netprobe-vpn.exe");
+            string dirExe = MakeCurlCopy(executable, "netprobe-direct.exe");
+            if (initial)
+            {
+                curlPath = executable; vpnProbeExe = vpnExe; directProbeExe = dirExe;
+                preparedCurlSetting = configuredPath;
+                return;
+            }
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed || exiting) return;
+                    preparingProbeExecutables = false;
+                    if (configuredPath == (st.CurlPath ?? ""))
+                    {
+                        curlPath = executable; vpnProbeExe = vpnExe; directProbeExe = dirExe;
+                        preparedCurlSetting = configuredPath;
+                    }
+                    RebuildProbers();
+                }));
+            }
+            catch (InvalidOperationException) { }
         }
 
         void RebuildProbers()
         {
-            curlPath = ResolveCurl();
-            // Две копии curl.exe под разными именами: netprobe-vpn.exe всегда кладётся в туннель, netprobe-direct.exe — нет
-            string vpnExe = MakeCurlCopy(curlPath, "netprobe-vpn.exe");
-            string dirExe = MakeCurlCopy(curlPath, "netprobe-direct.exe");
+            string configuredPath = st.CurlPath ?? "";
+            if (preparedCurlSetting != configuredPath && !preparingProbeExecutables)
+            {
+                preparingProbeExecutables = true;
+                ThreadPool.QueueUserWorkItem(_ => PrepareProbeExecutables(configuredPath));
+            }
             // без WireSock, но с подключённым xray VPN-канал мониторинга идёт через его socks
             string proxy = (st.VpnProxy ?? "").Trim();
             if (proxy == "" && xm.Active && !router.Active) proxy = "socks5h://127.0.0.1:" + st.SocksPort;
             // IPv4 / IPv6: через socks5h адрес резолвит прокси (и может выбрать любой протокол) — тогда резолвим сами (socks5)
             if (st.ProbeIpFamily != 2 && proxy.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase)) proxy = "socks5://" + proxy.Substring(10);
-            pVpn = new CurlProber { CurlPath = vpnExe, Proxy = proxy, ViaShell = false, IpFamily = st.ProbeIpFamily };
+            pVpn = new CurlProber { CurlPath = vpnProbeExe, Proxy = proxy, ViaShell = false, IpFamily = st.ProbeIpFamily };
             string bind = direct != null ? direct.Ip : null;
             if (st.DirectMode == 1) pDir = new PsProber { PingSource = bind };
-            else pDir = new CurlProber { CurlPath = dirExe, ViaShell = false, BindIp = bind, NoProxy = true, PingSource = bind };
+            else pDir = new CurlProber { CurlPath = directProbeExe, ViaShell = false, BindIp = bind, NoProxy = true, PingSource = bind };
             if (cardVpn != null) { cardVpn.Sub = pVpn.Describe; cardDir.Sub = pDir.Describe; cardVpn.Invalidate(); cardDir.Invalidate(); UpdateEngineLabel(); }
         }
 
@@ -1268,7 +1335,7 @@ namespace NetProbe
         {
             try { uiLive = (Visible && WindowState != FormWindowState.Minimized) || widget.Visible || (widget2 != null && widget2.Visible) || (miniMon != null && !miniMon.IsDisposed && miniMon.Visible && Visible && WindowState != FormWindowState.Minimized); } catch { }
             UpdateWidgetHeader();
-            if (curPage == PgConnect) UpdateConnectUi();
+            if (curPage == PgConnect && AnyActive) UpdateConnectUi();
             History.Tick();
             if (curPage == PgTasks && chkTasksAuto != null && chkTasksAuto.Checked) RefreshTasks();
         }
@@ -1564,6 +1631,8 @@ namespace NetProbe
             }
 #endif
             exiting = true;
+            NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+            refreshTimer.Stop();
             SaveWindowBounds();
             monVpn.Stop(); monDir.Stop();
             if (runner != null) runner.Cf.Cancelled = true;

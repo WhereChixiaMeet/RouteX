@@ -46,7 +46,13 @@ namespace NetProbe
             xm.TunBlocked = () => router.Wg.Running ? Tx("TUN не запущен: работает туннель WireSock (вкладка Routing)") : null;
             // TUN list edits apply on the next connection, without restarting a live sing-box instance.
             srvProxyReapply.Tick += (s, e) => { srvProxyReapply.Stop(); if (xm.Active) xm.Reapply(); };
-            ServerStore.Changed += () => { if (IsHandleCreated && !IsDisposed) try { BeginInvoke((Action)(() => FillServers())); } catch { } };
+            ServerStore.Changed += () =>
+            {
+#if WEB_UI
+                browserServersDirty = true;
+#endif
+                if (IsHandleCreated && !IsDisposed) try { BeginInvoke((Action)(() => FillServers())); } catch { }
+            };
         }
 
         void BuildServersPage()

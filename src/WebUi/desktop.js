@@ -26,21 +26,28 @@ const desktopRender=render;
 render=function(reset=false){desktopRender(reset);const title=app.querySelector('.r-chrome-brand span');if(title)title.textContent='RouteX';const demo=app.querySelector('.r-demo-tag');if(demo)demo.textContent=host.version;app.querySelectorAll('.r-sidebar-status').forEach(e=>e.lastChild.textContent=(host.active?'VPN connected':'VPN disconnected'));};
 const previewWidgetRenderer=renderWidget;renderWidget=function(){if(host.uiPreview){previewWidgetRenderer();return;}app.querySelectorAll('.r-widget').forEach(e=>e.hidden=true);};
 const localNavigate=navigate;navigate=function(page,tab){localNavigate(page,tab);hostCall('navigate',{name:page}).catch(()=>{});};
-let applyingSnapshot=false,pointerHeld=false,queuedSnapshot=null,snapshotTimer,structuralSnapshot='',paletteEditUntil=0;
+let applyingSnapshot=false,pointerHeld=false,queuedSnapshot=null,queuedStructureChange=false,snapshotTimer,structuralSnapshot='',paletteEditUntil=0;
+const structureFields=new Set(['settings','active','busy','dpi','monitoring','source','configs','servers','lists','profiles','dpiDomains','dpiExclude','testRunning','tests','sites','siteRunning','siteStatus','logging','cores','artwork','updates']);
+const measurementFields=new Set(['channels','chart','speed','currentSpeed','routeDetail','routeDetail2','monitorInfo','routeStatus','engine','engineShort']);
+let queuedMeasurementsOnly=true;
 document.addEventListener('pointerdown',()=>pointerHeld=true,true);
 function releasePointer(){pointerHeld=false;clearTimeout(snapshotTimer);snapshotTimer=setTimeout(flushSnapshot,60);}
 document.addEventListener('pointerup',releasePointer,true);document.addEventListener('pointercancel',releasePointer,true);
 // Bookkeeping fields are not structure. The old list named fields that do not exist (WindowX…), so every window move,
 // resize or widget drag (WinX / WinY / WinW / WinH / WidgetX…) re-rendered the whole page: menus closed, scroll jumped.
 // Per-server traffic totals change every 10 s while connected; they only matter on the Subscriptions page.
-function snapshotStructure(s){const settings={...s.settings};for(const key of ['LastPage','WinX','WinY','WinW','WinH','WidgetX','WidgetY','Widget2X','Widget2Y','LastUpdCheck','SideWidth'])delete settings[key];const serverRows=state.page==='subscriptions'?s.servers:s.servers.map(x=>({...x,total:''}));return JSON.stringify([settings,s.active,s.busy,s.dpi,s.monitoring,s.source,s.configs,serverRows,s.lists,s.profiles,s.dpiDomains,s.dpiExclude,s.testRunning,s.tests,s.sites,s.logging,s.cores,s.artwork]);}
+function snapshotStructure(s){const settings={...s.settings};for(const key of ['LastPage','WinX','WinY','WinW','WinH','WidgetX','WidgetY','Widget2X','Widget2Y','LastUpdCheck','SideWidth'])delete settings[key];const serverRows=state.page==='subscriptions'?s.servers:s.servers.map(x=>({...x,total:''}));return JSON.stringify([settings,s.active,s.busy,s.dpi,s.monitoring,s.source,s.configs,serverRows,s.lists,s.profiles,s.dpiDomains,s.dpiExclude,s.testRunning,s.tests,s.sites,s.siteRunning,s.siteStatus,s.logging,s.cores,s.artwork]);}
 function refreshMeasurements(){const v=values();for(const[key,value]of Object.entries(v))app.querySelectorAll(`[data-metric-value="${key}"],[data-widget-value="${key}"],[data-stat="${key}"]`).forEach(e=>e.textContent=value);
  if(state.page==='monitor'){app.querySelectorAll('.r-probe-card').forEach((card,i)=>{const template=document.createElement('template');template.innerHTML=monitorCard(i===1);card.replaceWith(template.content.firstElementChild);});for(const[selector,speed]of [['[data-chart]',false],['[data-speed-chart]',true]]){const target=app.querySelector(selector);if(target)updateWave(target,speed);}}
  app.querySelectorAll('[data-route-detail]').forEach(e=>e.textContent=host[e.dataset.routeDetail]||'');
 }
 function flushSnapshot(){if(!queuedSnapshot||pointerHeld||!window.routexStartupSettled)return;const focused=document.activeElement;
- if(app.querySelector('dialog[open],.r-options:not([hidden]),.r-entry-menu')||focused&&app.contains(focused)&&(focused.tagName==='TEXTAREA'||focused.tagName==='INPUT'&&!['checkbox','radio'].includes(focused.type)))return;
- const snapshot=queuedSnapshot;queuedSnapshot=null;const signature=snapshotStructure(snapshot),changed=signature!==structuralSnapshot;structuralSnapshot=signature;
+ if(app.querySelector('dialog[open],.r-options:not([hidden]),.r-entry-menu')||focused&&app.contains(focused)&&(focused.tagName==='TEXTAREA'||focused.tagName==='INPUT'&&!['checkbox','radio'].includes(focused.type))){clearTimeout(snapshotTimer);snapshotTimer=setTimeout(flushSnapshot,250);return;}
+ const snapshot=queuedSnapshot;queuedSnapshot=null;
+ if(queuedMeasurementsOnly){host=snapshot;refreshMeasurements();return;}
+ queuedMeasurementsOnly=true;
+ let changed=false;
+ if(queuedStructureChange){const signature=snapshotStructure(snapshot);changed=signature!==structuralSnapshot;structuralSnapshot=signature;queuedStructureChange=false;}
  applyingSnapshot=true;absorb(snapshot);if(changed&&Date.now()<paletteEditUntil&&state.page==='settings'&&state.settingsTab==='appearance'){applyTheme();app.querySelectorAll('[data-theme-pick]').forEach(e=>e.setAttribute('aria-pressed',String(e.dataset.themePick===state.theme)));}else if(changed){const openDetails=[...app.querySelectorAll('details[open]')].map(e=>e.className);render();app.querySelectorAll('details').forEach(e=>{if(openDetails.includes(e.className))e.open=true;});}else refreshMeasurements();applyingSnapshot=false;
 }
 structuralSnapshot=snapshotStructure(host);
@@ -52,8 +59,13 @@ refreshMeasurements=function(){refreshWithoutLog();if(state.page!=='logs')return
  const template=document.createElement('template');template.innerHTML=renderers.logs();const fresh=template.content.querySelector('.r-log');if(!fresh||fresh.innerHTML===box.innerHTML)return;
  const atEnd=box.scrollTop+box.clientHeight>=box.scrollHeight-6,top=box.scrollTop;box.innerHTML=fresh.innerHTML;box.scrollTop=atEnd?box.scrollHeight:top;};
 app.addEventListener('focusout',()=>{clearTimeout(snapshotTimer);snapshotTimer=setTimeout(flushSnapshot,80);});
-window.chrome.webview.addEventListener('message',event=>{const data=event.data;if(data.kind==='reply'){const promise=pending.get(data.id);if(!promise)return;pending.delete(data.id);data.error?promise.reject(new Error(data.error)):promise.resolve(data.value);return;}if(data.kind==='snapshot'){
- queuedSnapshot=data.value;clearTimeout(snapshotTimer);snapshotTimer=setTimeout(flushSnapshot,60);
+window.chrome.webview.addEventListener('message',event=>{const data=event.data;if(data.kind==='reply'){const promise=pending.get(data.id);if(!promise)return;pending.delete(data.id);data.error?promise.reject(new Error(data.error)):promise.resolve(data.value);return;}if(data.kind==='snapshot-patch'){
+ if(!queuedSnapshot)queuedSnapshot={...host};
+ Object.assign(queuedSnapshot,data.value);
+ const fields=Object.keys(data.value);
+ queuedStructureChange=queuedStructureChange||fields.some(key=>structureFields.has(key));
+ queuedMeasurementsOnly=queuedMeasurementsOnly&&fields.every(key=>measurementFields.has(key));
+ clearTimeout(snapshotTimer);snapshotTimer=setTimeout(flushSnapshot,60);
 }});
 function saveDesktopSetting(key,value){return hostCall('setting',{name:key,value});}
 const v5Perform=perform;
@@ -115,7 +127,12 @@ windowSettings=function(){const template=document.createElement('template');temp
 metricEnabled=function(key,widget=false){const speed=key==='download'||key==='upload';return speed?state.speedOn&&(!widget||state.widgetSpeed):state.monitoring&&(!widget||state.widgetPing);};
 testsPage=function(){const template=document.createElement('template');template.innerHTML=testsLayout();template.content.querySelector('tbody').innerHTML=realTable(host.tests);const status=template.content.querySelector('.r-toolbar .r-muted');if(status)status.textContent=host.progress;return template.innerHTML;};renderers.tests=testsPage;
 const sitesLayout=sitesPage;
-sitesPage=function(){const template=document.createElement('template');template.innerHTML=sitesLayout();template.content.querySelector('tbody').innerHTML=realTable(host.sites);return template.innerHTML;};renderers.sites=sitesPage;
+sitesPage=function(){const template=document.createElement('template');template.innerHTML=sitesLayout();const root=template.content;
+ root.querySelector('tbody').innerHTML=realTable(host.sites);
+ root.querySelector('.r-preview-note').textContent=host.siteStatus;
+ root.querySelector('[data-action=check-sites]').disabled=host.testRunning;
+ root.querySelector('[data-action=stop-site-check]').disabled=!host.siteRunning;
+ return template.innerHTML;};renderers.sites=sitesPage;
 const logsLayout=logsPage;
 logsPage=function(){const template=document.createElement('template');template.innerHTML=logsLayout();const comboElement=template.content.querySelector('[data-combo="logDay"]');if(comboElement)comboElement.outerHTML=combo('logDay',host.logging.days.map(d=>[d.id,d.name]),state.logDay);return template.innerHTML;};renderers.logs=logsPage;
 const tgLayout=tgPage;

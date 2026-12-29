@@ -94,6 +94,9 @@ namespace NetProbe
                 string dst = SlotFile(slot);
                 File.Copy(file, dst, true);
                 File.SetLastWriteTimeUtc(dst, DateTime.UtcNow);
+#if WEB_UI
+                browserArtworkCache = null;
+#endif
                 Logger.Write(LogLevel.Info, Tx("Персонаж: ") + Path.GetFileName(file) + " → " + slot);
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "RouteX"); return false; }
@@ -138,6 +141,9 @@ namespace NetProbe
 #endif
             if (on && layoutLocked) { Notice.Show(this, Tx("Интерфейс заблокирован"), Tx("Сними «Lock interface» в Настройках → Оформление, чтобы двигать персонажей.")); return; }
             charEdit = on;
+#if WEB_UI
+            browserArtworkCache = null;
+#endif
             if (on && st.CharWidget && widget != null && !widget.IsDisposed && !widget.Visible) { widget.EnsureOnScreen(st.WidgetX, st.WidgetY); widget.Show(); }
             if (!on) ApplyWidgetVisibility();
             UpdateChars();

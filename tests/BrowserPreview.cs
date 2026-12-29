@@ -152,6 +152,21 @@ class BrowserPreview
                 await Task.Delay(500);
                 if(TunnelProto.Load("Personal config").Address!="192.0.2.99")throw new Exception("Config editor did not save the tunnel");
                 Console.WriteLine("PASS autoswitch and VPN config editor persist native files");
+                using(var busyConfig=new FileStream(TunnelProto.JsonPath("Personal config"),FileMode.Open,FileAccess.Read,FileShare.None))
+                {
+                    var snapshot = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(form.BrowserSnapshot());
+                    if(!snapshot.Contains("\"address\":\"192.0.2.99\""))
+                        throw new Exception("Browser snapshot reread a tunnel file instead of using the last saved config");
+                }
+                Console.WriteLine("PASS browser updates retain tunnel details while the config file is unavailable");
+                var routingList=Path.Combine(Settings.Sub("lists"),AppLists.HybridApps+".txt");
+                using(var busyList=new FileStream(routingList,FileMode.Open,FileAccess.Read,FileShare.None))
+                {
+                    var snapshot = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(form.BrowserSnapshot());
+                    if(!snapshot.Contains("\"id\":\"chrome.exe\""))
+                        throw new Exception("Unavailable routing list removed the cached entries");
+                }
+                Console.WriteLine("PASS interface keeps the last routing entries while the list file is unavailable");
                 for(int i=0;i<9;i++){
                     string page=new[]{"subscriptions","monitor","configs","dpi","tests","sites","logs","settings","tg"}[i];
                     await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav="+page+"]').click()");await Task.Delay(200);
@@ -189,7 +204,7 @@ class BrowserPreview
                 Console.WriteLine("PASS one working polling slider and backend 0.7 polls/s cap");
                 var prober=new CountingProber();var monitor=new ChannelMonitor("vpn"){GetSettings=()=>limits,GetProber=()=>prober};monitor.Start();
                 try{for(int kick=0;kick<160;kick++){monitor.Kick();await Task.Delay(20);}}finally{monitor.Stop();}
-                lock(prober.Calls){Console.WriteLine("Probe timestamps: "+string.Join(",",prober.Calls));if(prober.Calls.Count<2)throw new Exception("Monitor did not make enough test requests");for(int i=1;i<prober.Calls.Count;i++)if(prober.Calls[i]-prober.Calls[i-1]<1429)throw new Exception("Kick bypassed the polling cap");}
+                lock(prober.Calls){Console.WriteLine("Probe timestamps: "+string.Join(",",prober.Calls));if(prober.Calls.Count<2)throw new Exception("Monitor did not make enough test requests");for(int i=1;i<prober.Calls.Count;i++)if(prober.Calls[i]-prober.Calls[i-1]<Settings.MinIntervalMs-1)throw new Exception("Kick bypassed the polling cap");}
                 Console.WriteLine("PASS repeated settings wakes cannot bypass the request interval (offline prober)");
                 var vpnProbe=new CountingProber();var directProbe=new CountingProber();int vpnEnabled=0;
                 var gatedVpn=new ChannelMonitor("vpn"){GetSettings=()=>limits,GetProber=()=>vpnProbe,CanProbe=()=>System.Threading.Volatile.Read(ref vpnEnabled)!=0};
@@ -215,7 +230,7 @@ class BrowserPreview
                     System.Threading.Volatile.Write(ref visibleLatency,0);await Task.Delay(200);int hiddenCount;lock(foregroundProber.Calls)hiddenCount=foregroundProber.Calls.Count;
                     await Task.Delay(1700);lock(foregroundProber.Calls){if(foregroundProber.Calls.Count!=hiddenCount)throw new Exception("Background flow still sent active HTTP probes");}
                     System.Threading.Volatile.Write(ref visibleLatency,1);liveMonitor.Kick();await Task.Delay(1650);
-                    lock(foregroundProber.Calls){if(foregroundProber.Calls.Count<=hiddenCount)throw new Exception("Visible latency did not resume");for(int i=1;i<foregroundProber.Calls.Count;i++)if(foregroundProber.Calls[i]-foregroundProber.Calls[i-1]<1429)throw new Exception("Visible latency bypassed polling cap");}
+                    lock(foregroundProber.Calls){if(foregroundProber.Calls.Count<=hiddenCount)throw new Exception("Visible latency did not resume");for(int i=1;i<foregroundProber.Calls.Count;i++)if(foregroundProber.Calls[i]-foregroundProber.Calls[i-1]<Settings.MinIntervalMs-1)throw new Exception("Visible latency bypassed polling cap");}
                 }finally{liveMonitor.Stop();}
                 Console.WriteLine("PASS visible latency keeps its configured cadence, hidden flow uses passive checks, and restoring visibility resumes real samples within the cap");
                 await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=settings]').click();document.querySelector('[data-settings-tab=appearance]').click();window.palettePicker=document.querySelector('[data-palette=bg]');palettePicker.value='#123456';palettePicker.dispatchEvent(new Event('input',{bubbles:true}));palettePicker.dispatchEvent(new Event('change',{bubbles:true}))");await Task.Delay(250);
@@ -256,6 +271,33 @@ class BrowserPreview
                 }finally{xray.State=XState.Off;failureMonitor.Stop();}
                 Console.WriteLine("PASS repeated endpoint failures show a probe warning, not VPN offline; alternate success clears it");
                 Console.WriteLine("PASS disconnect clears VPN card and widget and ignores late samples while retaining Direct");
+                var browserTimer=(System.Windows.Forms.Timer)typeof(MainForm).GetField("browserUpdates",privateInstance).GetValue(form);
+                var sendMeasurements=typeof(MainForm).GetMethod("UpdateBrowserSnapshot",privateInstance);
+                browserTimer.Stop();
+                try
+                {
+                    await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=monitor]').click()");
+                    await Task.Delay(250);
+                    await form.BrowserInterface.EvaluateAsync("window.testSnapshotFields=[];chrome.webview.addEventListener('message',e=>{if(e.data.kind==='snapshot-patch')testSnapshotFields.push(Object.keys(e.data.value));});document.dispatchEvent(new PointerEvent('pointerdown'))");
+                    var directCard=(IndicatorCard)typeof(MainForm).GetField("cardDir",privateInstance).GetValue(form);
+                    directCard.Value="87";
+                    directCard.Unit="ms";
+                    sendMeasurements.Invoke(form,new object[]{form,EventArgs.Empty});
+                    var transfer=(SpeedChart)typeof(MainForm).GetField("speedChart",privateInstance).GetValue(form);
+                    formSettings.SpeedOn=true;
+                    transfer.Down.Add(80);
+                    sendMeasurements.Invoke(form,new object[]{form,EventArgs.Empty});
+                    sendMeasurements.Invoke(form,new object[]{form,EventArgs.Empty});
+                    await Task.Delay(120);
+                    if(await form.BrowserInterface.EvaluateAsync("testSnapshotFields.length===2&&testSnapshotFields[0].includes('channels')&&testSnapshotFields[1].includes('currentSpeed')&&testSnapshotFields.every(fields=>!fields.some(key=>['artwork','configs','profiles','servers'].includes(key)))")!="true")
+                        throw new Exception("Measurement updates resent unchanged data or failed to suppress an identical update");
+                    await form.BrowserInterface.EvaluateAsync("document.dispatchEvent(new PointerEvent('pointerup'))");
+                    await Task.Delay(250);
+                    if(await form.BrowserInterface.EvaluateAsync("document.querySelectorAll('.r-probe-number strong')[1].textContent.includes('87 ms')&&document.querySelector('[data-metric-value=download]').textContent==='10.0 MB/s'")!="true")
+                        throw new Exception("Deferred measurement messages did not merge or render");
+                }
+                finally { browserTimer.Start(); }
+                Console.WriteLine("PASS small WebView updates merge during pointer input and retain live latency and throughput");
                 await form.BrowserInterface.EvaluateAsync("location.href='https://example.com/blocked'");await Task.Delay(250);
                 string origin=await form.BrowserInterface.EvaluateAsync("location.origin");if(origin!="\"https://routex.internal\"")throw new Exception("External navigation was not blocked");
                 Console.WriteLine("PASS external navigation remains blocked");

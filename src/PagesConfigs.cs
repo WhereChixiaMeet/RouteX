@@ -100,7 +100,9 @@ namespace NetProbe
         {
             if (lbTun == null || lbTun.IsDisposed) return;
             lbTun.BeginUpdate(); lbTun.Items.Clear();
-            lbTun.Items.AddRange(Tunnels.Names());
+            var names = Tunnels.Names();
+            RefreshTunnelPresentation(names);
+            lbTun.Items.AddRange(names);
             lbTun.EndUpdate();
             if (select != null && lbTun.Items.Contains(select)) lbTun.SelectedItem = select;
             else if (lbTun.Items.Count > 0) lbTun.SelectedIndex = 0;
@@ -126,6 +128,7 @@ namespace NetProbe
                 var ae = TunnelProto.Load(n); string aerr = null;
                 if (ae == null || !AmneziaLink.SetText(ae, tbTunText.Text, out aerr)) { lTunInfo.Text = ae == null ? "?" : aerr; return; }
                 TunnelProto.Save(n, ae);
+                RefreshTunnelPresentation();
                 lTunInfo.Text = Tx("Сохранено") + " · " + Tunnels.Endpoint(n);
                 if (router.Active && (n == st.PrimaryTunnel || n == st.BackupTunnel)) router.Reapply();
                 return;
@@ -134,6 +137,7 @@ namespace NetProbe
             string text = tbTunText.Text;
             if (text.IndexOf("[Interface]", StringComparison.OrdinalIgnoreCase) < 0 || text.IndexOf("[Peer]", StringComparison.OrdinalIgnoreCase) < 0) { lTunInfo.Text = Tx("Нужны секции [Interface] и [Peer]"); return; }
             Tunnels.Write(n, text);
+            RefreshTunnelPresentation();
             lTunInfo.Text = Tx("Сохранено") + " · " + Tunnels.Endpoint(n);
             if (router.Active && (n == st.PrimaryTunnel || n == st.BackupTunnel)) router.Reapply();
         }
