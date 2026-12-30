@@ -29,6 +29,8 @@ namespace NetProbe
         public Func<bool> NeedDpi;         // в списке «Серверы — через DPI» есть приложения → winws нужен, пока xray подключён
         public bool DpiWanted { get { return dpiOn || dpiApps; } }
         public long SessionDown, SessionUp; // трафик за текущее подключение, байт
+        long trafficDown, trafficUp;
+        internal TrafficBytes? Traffic { get { return statsOn && x.Running ? new TrafficBytes(Interlocked.Read(ref trafficDown), Interlocked.Read(ref trafficUp)) : (TrafficBytes?)null; } }
 
         public volatile XState State = XState.Off;
         public string Detail = "";
@@ -142,6 +144,8 @@ namespace NetProbe
                     if (m.Groups[1].Value == "downlink") down += v; else up += v;
                 }
                 var srv = ServerStore.Find(statsId);
+                Interlocked.Add(ref trafficDown, down);
+                Interlocked.Add(ref trafficUp, up);
                 downSinceCheck += down; lastPollDown = down;
                 if (srv != null && (down > 0 || up > 0)) { srv.TotalDown += down; srv.TotalUp += up; SessionDown += down; SessionUp += up; statsDirty = true; }
             }

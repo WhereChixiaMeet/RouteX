@@ -340,6 +340,52 @@ class BrowserPreview
                 }
                 finally { vpnMonitor.Stop(); vpnMonitor.GetProber = originalVpnProber; }
                 Console.WriteLine("PASS opt-in disconnected VPN latency persists, updates Monitor and widget, and leaves routing health and Direct unchanged");
+                var totals = typeof(MainForm).GetField("traffic",privateInstance).GetValue(form);
+                var counterType = totals.GetType();
+                var bytesType = counterType.Assembly.GetType("NetProbe.TrafficBytes");
+                var pairType = typeof(Tuple<,>).MakeGenericType(typeof(string),bytesType);
+                const System.Reflection.BindingFlags internalCtor = privateInstance | System.Reflection.BindingFlags.CreateInstance;
+                Func<long,long,object> bytes = (down,up)=>Activator.CreateInstance(bytesType,internalCtor,null,new object[]{down,up},null);
+                Func<long,long,object> physical = (down,up)=>Activator.CreateInstance(pairType,"Ethernet",bytes(down,up));
+                var observe = counterType.GetMethod("Observe",privateInstance);
+                var save = counterType.GetMethod("Save",privateInstance);
+                var totalsPath = Path.Combine(Settings.Dir,"traffic-total.dat");
+                observe.Invoke(totals,new[]{(object)0,physical(10000,10000),"xray:test",bytes(0,0)});
+                observe.Invoke(totals,new[]{(object)0,physical(18000,16000),"xray:test",bytes(4096,2048)});
+                save.Invoke(totals,null);
+                if(File.ReadAllText(totalsPath)!="4096|2048|3904|3952") throw new Exception("Traffic was not split and persisted");
+                var reopened = Activator.CreateInstance(counterType,internalCtor,null,new object[]{totalsPath},null);
+                observe.Invoke(reopened,new[]{(object)0,physical(100,50),"",null});
+                save.Invoke(reopened,null);
+                if(File.ReadAllText(totalsPath)!="4096|2048|3904|3952") throw new Exception("Adapter reset erased persisted traffic");
+                await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=monitor]').click()");
+                for(int i=0;i<30;i++){
+                    if(await form.BrowserInterface.EvaluateAsync("document.querySelector('.r-probe-traffic')?.textContent.includes('↓ 4 KB')")=="true")break;
+                    if(i==29)throw new Exception("VPN traffic did not render in Monitor");
+                    await Task.Delay(100);
+                }
+                await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-action=reset-monitor]').click()");
+                for(int i=0;i<30;i++){
+                    if(File.ReadAllText(totalsPath)=="0|0|0|0"&&await form.BrowserInterface.EvaluateAsync("[...document.querySelectorAll('.r-probe-traffic')].every(e=>e.textContent.includes('↓ 0 B')&&e.textContent.includes('↑ 0 B'))")=="true")break;
+                    if(i==29)throw new Exception("Reset stats did not clear displayed and persisted totals");
+                    await Task.Delay(100);
+                }
+                observe.Invoke(totals,new[]{(object)0,physical(19500,17000),"xray:test",bytes(5000,3000)});
+                save.Invoke(totals,null);
+                if(File.ReadAllText(totalsPath)!="0|0|0|0")throw new Exception("A pre-reset sample restored old traffic");
+                Console.WriteLine("PASS VPN and Direct split, totals survive reopen, Reset stats persists zeros and rejects a late sample");
+                string historyPath=Path.Combine(Settings.Load().LogPath,DateTime.Today.ToString("yyyy-MM-dd")+".log");
+                File.AppendAllText(historyPath,"\r\n00:00:00.010 [POLL] STAT vpn 48.0 0/1 | direct 22.0 0/1\r\n");
+                foreach(string period in new[]{"Day","Week","Session"}){
+                    await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-action=\"monitor-period:"+period+"\"]').click()");
+                    string tab="document.querySelector('[data-action=\"monitor-period:"+period+"\"]').getAttribute('aria-selected')==='true'";
+                    for(int i=0;i<40;i++){
+                        if(await form.BrowserInterface.EvaluateAsync(tab+" && "+(period=="Session"?"!document.querySelector('[data-chart] polyline.vpn')":"!!document.querySelector('[data-chart] polyline.vpn')"))=="true")break;
+                        if(i==39)throw new Exception(period+" did not select and display its own chart");
+                        await Task.Delay(100);
+                    }
+                }
+                Console.WriteLine("PASS Day and Week load history from logs and Session restores the live chart");
                 var browserTimer=(System.Windows.Forms.Timer)typeof(MainForm).GetField("browserUpdates",privateInstance).GetValue(form);
                 var sendMeasurements=typeof(MainForm).GetMethod("UpdateBrowserSnapshot",privateInstance);
                 browserTimer.Stop();

@@ -16,7 +16,7 @@ namespace NetProbe
 {
     public partial class MainForm : Form
     {
-        public const string Version = "5.1.9";
+        public const string Version = "5.2.0";
         public static bool HadProfileAtLaunch;
         Settings st;
         readonly ChannelMonitor monVpn = new ChannelMonitor("vpn"), monDir = new ChannelMonitor("direct");
@@ -25,6 +25,9 @@ namespace NetProbe
         AdapterInfo direct, defRoute;
         string curlPath = "curl.exe";
         readonly Router router = new Router();
+        readonly TrafficTotals traffic = new TrafficTotals(Path.Combine(Settings.Dir, "traffic-total.dat"));
+        System.Threading.Timer trafficTimer;
+        int trafficBusy;
 
         NotifyIcon tray; ContextMenuStrip trayMenu; ToolStripMenuItem miWidget, miMonitor, miConnect; ToolStripMenuItem[] miModes;
         WidgetForm widget, widget2; // widget2 — отдельный виджет скорости (режим «два виджета»)
@@ -158,7 +161,32 @@ namespace NetProbe
             // postpone the restart"). With the speed monitor switched off in Settings both protections silently stopped.
             // The counters are only read once a second; nothing is sent. "Speed monitor" now only hides the numbers.
             SpeedMeter.Start();
+#if !UI_PREVIEW
+            if (ShotsDir == null) trafficTimer = new System.Threading.Timer(_ => SampleTraffic(), null, 1500, 5000);
+#endif
             NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
+        }
+
+        string TrafficRoute()
+        {
+            if (router.Wg.Running) return router.Wg.IsXray ? "xray:" + router.Wg.Pid : "wiresock";
+            if (router.State == RouteState.Connecting) return "connecting";
+            if (xm.Active) return "subscriptions";
+            return defRoute?.IsVpn == true ? "external" : "";
+        }
+
+        void SampleTraffic()
+        {
+            if (Interlocked.Exchange(ref trafficBusy, 1) != 0) return;
+            try
+            {
+                int revision = traffic.Revision;
+                string route = TrafficRoute();
+                var totals = route.StartsWith("xray:", StringComparison.Ordinal) ? TrafficMetrics.Read(router.Wg.Xr.TrafficPort)
+                    : route == "subscriptions" ? xm.Traffic : null;
+                if (route == TrafficRoute()) traffic.Observe(revision, SpeedMeter.Traffic, route, totals);
+            }
+            finally { Interlocked.Exchange(ref trafficBusy, 0); }
         }
 
         // Первый запуск: переносим стратегии из zapret и туннели/правила из TunnlTo
@@ -1315,6 +1343,12 @@ namespace NetProbe
             UpdateDpiState();
             UpdateTray();
             UpdateWidgetHeader();
+            if (curPage == PgMonitor && cardVpn.Visible)
+            {
+                var totals = traffic.Snapshot();
+                cardVpn.SetTraffic(TrafficAmount(totals.Item1.Down), TrafficAmount(totals.Item1.Up));
+                cardDir.SetTraffic(TrafficAmount(totals.Item2.Down), TrafficAmount(totals.Item2.Up));
+            }
             if (miniMon != null && !miniMon.IsDisposed) { miniMon.Header = ""; /* без статуса — только MONITOR */ miniMon.Invalidate(); }
         }
 
@@ -1638,6 +1672,8 @@ namespace NetProbe
             }
 #endif
             exiting = true;
+            trafficTimer?.Dispose();
+            traffic.Save();
             NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
             refreshTimer.Stop();
             SaveWindowBounds();

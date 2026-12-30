@@ -433,7 +433,7 @@ namespace NetProbe
     {
         public static Func<List<string>> DirectDomains; // домены из «через DPI» вкладки «Серверы»: в режиме прокси (без TUN) — напрямую для всех
 
-        public static string Build(Settings st, ServerEntry srv, bool stats = false, string outboundInterface = null)
+        public static string Build(Settings st, ServerEntry srv, bool stats = false, string outboundInterface = null, int metricsPort = 0)
         {
             // Router tunnel (VLESS / VMess / Trojan in Configs): only sing-box talks to this xray. A password on the local
             // SOCKS port keeps other local programs (including Exclude apps that scan localhost for proxies) from using
@@ -480,11 +480,12 @@ namespace NetProbe
                 // comes from the DNS cache of Windows / sing-box.
                 { "routing", new Dictionary<string, object> { { "domainStrategy", st.TunMode && st.BypassRu ? "IPIfNonMatch" : "AsIs" }, { "rules", rules } } }
             };
-            if (stats)
+            if (stats || metricsPort > 0)
             {
                 // трафик через сервер: api.listen поднимает gRPC без отдельного inbound, счётчики outbound «proxy»
                 cfg["stats"] = new Dictionary<string, object>();
-                cfg["api"] = new Dictionary<string, object> { { "tag", "api" }, { "listen", "127.0.0.1:" + st.ApiPort }, { "services", new[] { "StatsService" } } };
+                if (stats) cfg["api"] = new Dictionary<string, object> { { "tag", "api" }, { "listen", "127.0.0.1:" + st.ApiPort }, { "services", new[] { "StatsService" } } };
+                if (metricsPort > 0) cfg["metrics"] = new Dictionary<string, object> { { "listen", "127.0.0.1:" + metricsPort } };
                 cfg["policy"] = new Dictionary<string, object> { { "system", new Dictionary<string, object> { { "statsOutboundDownlink", true }, { "statsOutboundUplink", true } } } };
             }
             return new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(cfg);

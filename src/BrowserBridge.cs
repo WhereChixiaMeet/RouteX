@@ -245,7 +245,9 @@ namespace NetProbe
 #endif
             var settings = BrowserSettingsFields.ToDictionary(f=>f.Name,f=>f.GetValue(st));
             Func<IEnumerable<string>,object> entries = list=>list.Select(x=>new {id=x,name=x==ListCard.BuiltIn?"RouteX.Checker":x,builtin=x==ListCard.BuiltIn,icon=BrowserEntryIcon(x)}).ToArray();
-            Func<IndicatorCard,object> indicator = c=>new {title=c.Title,sub=c.Sub,value=c.Value,unit=c.Unit,line1=c.Line1,line2=c.Line2,line3=c.Line3,level=(int)c.Level,badge=c.Badge};
+            var trafficSnapshot = traffic.Snapshot();
+            Func<IndicatorCard,TrafficBytes,object> indicator = (c, totals)=>new {title=c.Title,sub=c.Sub,value=c.Value,unit=c.Unit,line1=c.Line1,line2=c.Line2,line3=c.Line3,level=(int)c.Level,badge=c.Badge,
+                trafficDown=TrafficAmount(totals.Down),trafficUp=TrafficAmount(totals.Up)};
             Func<List<double>,double?[]> samples = a=>a.Select(v=>double.IsNaN(v)||double.IsInfinity(v)?(double?)null:v).ToArray();
             // latency: a single failed probe (LatencyChart.Blip) is -1, not a gap; only a confirmed outage (NaN) breaks the line
             Func<List<double>,double?[]> latency = a=>a.Select(v=>double.IsNegativeInfinity(v)?(double?)-1:double.IsNaN(v)||double.IsInfinity(v)?(double?)null:v).ToArray();
@@ -265,13 +267,14 @@ namespace NetProbe
                 lists=new {include=entries(storage.Include),strict=entries(storage.Strict),exclude=entries(st.RunMode==RouteMode.VpnOnly?storage.VpnExclude:storage.HybridExclude)},
                 profiles=storage.Profiles,
                 dpiDomains=storage.DpiDomains,dpiExclude=storage.DpiExclude,
-                channels=new {vpn=indicator(cardVpn),direct=indicator(cardDir)},
+                channels=new {vpn=indicator(cardVpn,trafficSnapshot.Item1),direct=indicator(cardDir,trafficSnapshot.Item2)},
                 chart=new {
                     vpn=liveLatency?latency(chart.A):chart.HA==null?Array.Empty<double?>():latency(chart.HA),
                     direct=liveLatency?latency(chart.B):chart.HB==null?Array.Empty<double?>():latency(chart.HB),
                     timeVpn=liveLatency?chart.TA.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray():Array.Empty<long>(),
                     timeDirect=liveLatency?chart.TB.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray():Array.Empty<long>(),
-                    windowSeconds=liveLatency?LatencyChart.WindowSec:0
+                    windowSeconds=liveLatency?LatencyChart.WindowSec:0,
+                    status=liveLatency?"":chart.HistEmpty??""
                 },
                 speed=new {down=samples(speedChart.Down),up=samples(speedChart.Up),adapter=speedChart.Adapter},
                 currentSpeed=new {download=st.SpeedOn&&speedChart.Down.Count>0?(speedChart.Down.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—",upload=st.SpeedOn&&speedChart.Up.Count>0?(speedChart.Up.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—"},

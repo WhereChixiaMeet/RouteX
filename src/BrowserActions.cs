@@ -94,7 +94,7 @@ namespace NetProbe
                 case "dpi-write-list":if(!ZLists.Contains(id))throw new ArgumentException("Unknown zapret list");Directory.CreateDirectory(AppLists.ZapretLists);File.WriteAllText(Path.Combine(AppLists.ZapretLists,id),BrowserString(args,"text"));return null;
                 case "dpi-sites":if(id=="dpiDomains")AppLists.Set(AppLists.DpiDomains,AppLists.ParseClipboard(BrowserString(args,"text")));else if(id=="dpiNoTouch")AppLists.SetDpiSitesExcl(AppLists.ParseClipboard(BrowserString(args,"text")));else throw new ArgumentException("Unknown DPI site list");return null;
                 case "monitor-toggle":if(MonOn)StopMonitoring();else StartMonitoring();return null;
-                case "reset-monitor":monVpn.Stats.Reset();monDir.Stats.Reset();chart.Clear();return null;
+                case "reset-monitor":ResetMonitorStats();return null;
                 case "monitor-period":LoadPeriod(id=="Day"?"d":id=="Week"?"w":"s");return null;
                 case "show-widget":st.ShowWidget=true;st.Save();ApplyMonitorParts();widget.Show();UpdateChars();return null;
                 case "hide-widget":st.ShowWidget=false;st.Save();widget.Hide();widget2?.Hide();return null;

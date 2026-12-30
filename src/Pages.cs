@@ -22,6 +22,8 @@ namespace NetProbe
         // расчёт в фоне, отрисовка в UI-потоке
         void LoadPeriod(string k)
         {
+            monPeriod.SelectedKey = k;
+            monPeriod.Invalidate();
             if (k == "s") { chart.HA = chart.HB = null; chart.HistSub = chart.HistEmpty = null; chart.Invalidate(); return; }
             int days = k == "d" ? 1 : 7;
             chart.HA = chart.HB = null; chart.HistSub = days == 1 ? Tx("сегодня · 1 точка в минуту · пропуски = нет данных") : Tx("7 дней · 1 точка в 30 мин · пропуски = нет данных"); chart.HistEmpty = Tx("Загрузка…"); chart.Invalidate();
@@ -31,12 +33,16 @@ namespace NetProbe
             {
                 Tuple<List<double>, List<double>> r = null;
                 try { r = History.Load(dir, days); } catch { }
-                periodBusy = false;
                 try
                 {
                     BeginInvoke((Action)(() =>
                     {
-                        if (monPeriod.SelectedKey != k) return;
+                        periodBusy = false;
+                        if (monPeriod.SelectedKey != k)
+                        {
+                            if (monPeriod.SelectedKey != "s") LoadPeriod(monPeriod.SelectedKey);
+                            return;
+                        }
                         if (r == null) { chart.HistEmpty = Tx("Нет данных за период — мониторинг пишет точку в лог раз в минуту, пока запущен"); chart.HA = chart.HB = null; }
                         else { chart.HA = r.Item1; chart.HB = r.Item2; chart.HistEmpty = null; }
                         chart.Invalidate();
@@ -44,6 +50,17 @@ namespace NetProbe
                 }
                 catch { }
             });
+        }
+
+        static string TrafficAmount(long bytes) { return bytes < 1024 ? bytes + " B" : Bytes(bytes); }
+
+        void ResetMonitorStats()
+        {
+            monVpn.Stats.Reset(); monDir.Stats.Reset(); chart.Clear();
+            traffic.Reset();
+            if (trafficTimer != null) ThreadPool.QueueUserWorkItem(_ => SampleTraffic());
+            cardVpn.SetTraffic("0 B", "0 B"); cardDir.SetTraffic("0 B", "0 B");
+            Logger.Write(LogLevel.Info, Tx("Статистика сброшена"));
         }
 
         SpeedChart speedChart; Action layMonitor;
@@ -57,7 +74,7 @@ namespace NetProbe
             btnMon.Width = Theme.S(170);
             btnMon.Click += (s, e) => { if (MonOn) StopMonitoring(); else StartMonitoring(); };
             var btnReset = new FlatButton(Tx("Сбросить статистику")) { Glyph = "\uE72C" }.AutoW();
-            btnReset.Click += (s, e) => { monVpn.Stats.Reset(); monDir.Stats.Reset(); chart.Clear(); Logger.Write(LogLevel.Info, Tx("Статистика сброшена")); };
+            btnReset.Click += (s, e) => ResetMonitorStats();
             // период графика: Session (живые опросы) / Day (сегодня из лога) / Week (7 дневных логов, 1 точка / 30 мин)
             monPeriod = new TabStrip { Segmented = true, Font = Theme.Small, Height = Theme.S(28), Width = Theme.S(240) };
             monPeriod.SetTabs(new[] { new TabStrip.Tab { Key = "s", Text = "Session", Tip = Tx("Текущая сессия: последние опросы") }, new TabStrip.Tab { Key = "d", Text = "Day", Tip = Tx("Сегодня: из дневного лога, 1 точка в минуту") }, new TabStrip.Tab { Key = "w", Text = "Week", Tip = Tx("7 дней: из дневных логов, 1 точка в 30 мин") } });
@@ -75,7 +92,7 @@ namespace NetProbe
                 btnMon.Location = new Point(PW(p) - L - btnMon.Width, ry);
                 btnReset.Location = new Point(btnMon.Left - Theme.S(10) - btnReset.Width, ry);
                 monPeriod.Location = new Point(L, ry + (btnMon.Height - monPeriod.Height) / 2);
-                int cw = (W - gap) / 2, ch = Theme.S(200);
+                int cw = (W - gap) / 2, ch = Theme.S(226);
                 cardVpn.SetBounds(L, T, cw, ch);
                 cardDir.SetBounds(L + cw + gap, T, W - cw - gap, ch);
                 int by = p.ClientSize.Height - Theme.S(20);

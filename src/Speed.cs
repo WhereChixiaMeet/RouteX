@@ -22,6 +22,7 @@ namespace NetProbe
         public static Func<string> AdapterId;          // id адаптера «Напрямую» (из MainForm)
         public static event Action<double, double> Sample; // ↓, ↑ — байт/с (вызывается из фонового потока)
         public static string AdapterName { get { var n = ni; return n != null ? n.Name : ""; } }
+        internal static volatile Tuple<string, TrafficBytes> Traffic;
 
         public static void Start()
         {
@@ -43,12 +44,14 @@ namespace NetProbe
                 if (ni == null || want != niId)
                 {
                     niId = want; ni = null; lastRx = lastTx = -1;
+                    Traffic = null;
                     try { ni = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(x => x.Id == want); } catch { }
                     if (ni == null) return;
                 }
                 long rx, tx;
                 try { var s = ni.GetIPStatistics(); rx = s.BytesReceived; tx = s.BytesSent; }
-                catch { ni = null; return; }
+                catch { ni = null; Traffic = null; return; }
+                Traffic = Tuple.Create(niId, new TrafficBytes(rx, tx));
                 var now = DateTime.UtcNow;
                 if (lastRx >= 0)
                 {

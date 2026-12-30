@@ -530,6 +530,7 @@ namespace NetProbe
             { "Задержка и потери на обоих маршрутах", "Latency and loss on both routes" },
             { "Напрямую (без VPN)", "Direct (no VPN)" },
             { "Сбросить статистику", "Reset stats" },
+            { "Всего трафика", "Total traffic" },
             { "Статистика сброшена", "Statistics reset" },
             { "Скорость и стабильность обоих маршрутов", "Speed and stability of both routes" },
             { "Полный тест", "Full test" },

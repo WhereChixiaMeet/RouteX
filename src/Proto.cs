@@ -111,6 +111,8 @@ namespace NetProbe
         public event Action<string> Output;
         volatile bool stopping;
         string runningXrayInterface;
+        volatile int trafficPort;
+        internal int TrafficPort { get { return trafficPort; } }
         string runningXrayJson; // конфиг запущенного xray туннеля — чтобы при смене списков не трогать xray, если он тот же
 
         public XrayTunnel()
@@ -176,13 +178,24 @@ namespace NetProbe
             if (busy != null) return busy;
             RotateLogs(st);
             string outboundInterface = Adapters.XrayTransportInterface(e.Address);
-            string xjson = TunXrayJson(st, cs, e, outboundInterface);
-            string err = x.Start(cs, xjson, Path.Combine(Settings.Sub("runtime"), "xray-tunnel.json"));
+            int port = TrafficMetrics.ReservePort();
+            string xjson = TunXrayJson(st, cs, e, outboundInterface, port);
+            string path = Path.Combine(Settings.Sub("runtime"), "xray-tunnel.json");
+            string err = x.Start(cs, xjson, path);
+            if (err == null) System.Threading.Thread.Sleep(400);
+            if (port > 0 && (err != null || !x.Running))
+            {
+                // Traffic accounting is optional when the shipped core cannot start with metrics.
+                port = 0;
+                xjson = TunXrayJson(st, cs, e, outboundInterface, port);
+                err = x.Start(cs, xjson, path);
+                if (err == null) System.Threading.Thread.Sleep(400);
+            }
             if (err != null) return err;
-            System.Threading.Thread.Sleep(400);
             if (!x.Running) return Tx("xray туннеля сразу завершился — проверь поля конфига (лог xray)");
             err = sb.Start(cs, sbjson, "singbox-tunnel.json");
             if (err != null) { x.Stop(); return err; }
+            trafficPort = port;
             TunnelName = name; StartedAt = DateTime.Now; stopping = false; runningXrayJson = xjson;
             runningXrayInterface = outboundInterface;
             if (outboundInterface != null) Logger.Write(LogLevel.Info, "Xray transport interface: " + outboundInterface);
@@ -231,9 +244,9 @@ namespace NetProbe
             foreach (var f in new[] { XrayLog(st), SingLog(st) })
                 try { if (File.Exists(f) && new FileInfo(f).Length > 1024 * 1024) { File.Copy(f, f + ".old", true); File.Delete(f); } } catch { }
         }
-        static string TunXrayJson(Settings st, Settings cs, ServerEntry e, string outboundInterface)
+        static string TunXrayJson(Settings st, Settings cs, ServerEntry e, string outboundInterface, int metricsPort)
         {
-            string j = XrayConfig.Build(cs, e, outboundInterface: outboundInterface);
+            string j = XrayConfig.Build(cs, e, outboundInterface: outboundInterface, metricsPort: metricsPort);
             string esc = XrayLog(st).Replace("\\", "\\\\").Replace("\"", "\\\"");
             return j.Replace("\"log\":{\"loglevel\":\"warning\"}", "\"log\":{\"loglevel\":\"warning\",\"error\":\"" + esc + "\"}");
         }
@@ -276,7 +289,7 @@ namespace NetProbe
             var cs = TunSettings(st);
             cs.TunServerDomain = e.Address;
             if (!awg && runningXrayInterface != null && !Adapters.List().Any(adapter => adapter.IsCandidate && adapter.Name == runningXrayInterface)) return false;
-            if ((awg ? MihomoConfig.Build(cs, AwgConf.Parse(e.Awg)) : TunXrayJson(st, cs, e, runningXrayInterface)) != runningXrayJson) return false;
+            if ((awg ? MihomoConfig.Build(cs, AwgConf.Parse(e.Awg)) : TunXrayJson(st, cs, e, runningXrayInterface, trafficPort)) != runningXrayJson) return false;
             if (!File.Exists(SingBoxProcess.Exe(st))) return false;
             err = sb.Start(cs, SingBoxConfig.Build(cs, lists, SingLog(st)), "singbox-tunnel.json"); // Start сам останавливает прежний sing-box
             if (err != null) return true;
@@ -317,12 +330,16 @@ namespace NetProbe
             catch { }
         }
 
-        public void Attach(Process xp, Process sp, string name) { awg = false; x.Attach(xp); sb.Attach(sp); TunnelName = name; StartedAt = DateTime.Now; runningXrayJson = null; }
+        public void Attach(Process xp, Process sp, string name)
+        {
+            awg = false; x.Attach(xp); sb.Attach(sp); TunnelName = name; StartedAt = DateTime.Now; runningXrayJson = null;
+            trafficPort = TrafficMetrics.ReadPort(Path.Combine(Settings.Sub("runtime"), "xray-tunnel.json"));
+        }
         public void AttachAwg(Process mp, Process sp, string name) { awg = true; m.Attach(mp); sb.Attach(sp); TunnelName = name; StartedAt = DateTime.Now; runningXrayJson = null; }
 
         public void Stop()
         {
-            stopping = true; runningXrayJson = null; runningXrayInterface = null;
+            stopping = true; runningXrayJson = null; runningXrayInterface = null; trafficPort = 0;
             try { sb.Stop(); } catch { }
             try { x.Stop(); } catch { }
             try { m.Stop(); } catch { }

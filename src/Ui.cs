@@ -491,6 +491,12 @@ namespace NetProbe
     {
         public string Title = "", Sub = "", Value = "—", Unit = Tx("мс"), Line1 = "", Line2 = "", Line3 = "";
         public string Badge;
+        string trafficDown = "0 B", trafficUp = "0 B";
+        public void SetTraffic(string down, string up)
+        {
+            if (trafficDown == down && trafficUp == up) return;
+            trafficDown = down; trafficUp = up; Invalidate();
+        }
         public Color Series = Theme.Accent;
         Level level = Level.Off;
         float pulse = -1; Timer tm;
@@ -541,6 +547,11 @@ namespace NetProbe
             Gfx.Text(g, Line1, Theme.Body, Theme.Text, new Rectangle(pad, y, Width - pad * 2, Theme.S(20)), TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             Gfx.Text(g, Line2, Theme.Small, Theme.Muted, new Rectangle(pad, y + Theme.S(22), Width - pad * 2, Theme.S(18)), TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             Gfx.Text(g, Line3, Theme.Small, Theme.Muted, new Rectangle(pad, y + Theme.S(42), Width - pad * 2, Theme.S(18)), TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            int footer = Height - Theme.S(43);
+            using (var border = new Pen(Theme.Border)) g.DrawLine(border, pad, footer, Width - pad, footer);
+            var totals = new Rectangle(pad, footer + Theme.S(8), Width - pad * 2, Theme.S(22));
+            Gfx.Text(g, Tx("Всего трафика"), Theme.Small, Theme.Muted, totals, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            Gfx.Text(g, "↓ " + trafficDown + "   ↑ " + trafficUp, Theme.Small, Theme.Text, totals, TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
         }
     }
 
