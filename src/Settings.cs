@@ -156,7 +156,9 @@ namespace NetProbe
         public double DirectPollRate = 0.1;  // опросов/с канала «Напрямую» — раз в 10 с: он идёт с твоего обычного IP
         public bool PollDefaults34 = false;  // 3.4.1: один раз перевести старое значение по умолчанию 1.0 на новое
         public int TimeoutSec = 5;
-        public string ProbeUrl = "https://www.cloudflare.com/cdn-cgi/trace";
+        const string DefaultProbeUrl = "https://www.cloudflare.com/cdn-cgi/trace";
+        public string ProbeUrl = DefaultProbeUrl;
+        public string DirectProbeUrl = "";
         public bool ProbeVpnWhenDisconnected = false;
         // 3.4.7: опросы по кругу — ProbeUrl (даёт IP и страну), затем эти адреса; один сбойный сайт не роняет VPN
         public bool ProbeRotate = true;
@@ -165,10 +167,24 @@ namespace NetProbe
         // активный опрос не реже раза в ProbeIdleSec и сразу, если трафик через сервер встал
         public bool ProbePassive = true;
         public int ProbeIdleSec = 30;
-        public List<string> ProbeUrls()
+        internal static string NormalizeProbeUrl(string value)
         {
-            var l = new List<string> { ProbeUrl };
-            if (ProbeRotate) l.AddRange((ProbeSpare ?? "").Split(new[] { ' ', ',', ';', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries).Where(u => u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("https://", StringComparison.OrdinalIgnoreCase)));
+            if (!Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                string.IsNullOrEmpty(uri.Host) || !string.IsNullOrEmpty(uri.UserInfo))
+                return null;
+            return uri.AbsoluteUri;
+        }
+
+        public string ProbeUrlFor(string channel)
+        {
+            return channel == "direct" && !string.IsNullOrEmpty(DirectProbeUrl) ? DirectProbeUrl : ProbeUrl;
+        }
+
+        public List<string> ProbeUrls(string channel)
+        {
+            var l = new List<string> { ProbeUrlFor(channel) };
+            if (ProbeRotate) l.AddRange((ProbeSpare ?? "").Split(new[] { ' ', ',', ';', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries).Select(NormalizeProbeUrl).Where(u => u != null));
             return l.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
         public string CurlPath = "curl.exe";
@@ -394,7 +410,8 @@ namespace NetProbe
             if (GameFilter < 0 || GameFilter > 3) GameFilter = 0;
             if (DirectMode < 0 || DirectMode > 1) DirectMode = 0;
             if (string.IsNullOrWhiteSpace(CurlPath)) CurlPath = "curl.exe";
-            if (string.IsNullOrWhiteSpace(ProbeUrl)) ProbeUrl = "https://www.cloudflare.com/cdn-cgi/trace";
+            ProbeUrl = NormalizeProbeUrl(ProbeUrl) ?? DefaultProbeUrl;
+            DirectProbeUrl = NormalizeProbeUrl(DirectProbeUrl) ?? ProbeUrl;
             ProbeIdleSec = Math.Max(10, Math.Min(600, ProbeIdleSec));
             // 3.4.9: msftconnecttest / apple отвечали медленно или с ошибкой у части провайдеров — ложные обрывы «Напрямую»
             if (ProbeSpare == "https://www.gstatic.com/generate_204 http://www.msftconnecttest.com/connecttest.txt https://www.apple.com/library/test/success.html") ProbeSpare = "https://www.gstatic.com/generate_204 https://www.google.com/generate_204";

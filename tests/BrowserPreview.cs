@@ -21,10 +21,11 @@ class BrowserPreview
     }
     sealed class CountingProber : Prober {
         public readonly System.Collections.Generic.List<long> Calls=new System.Collections.Generic.List<long>();
+        public readonly System.Collections.Generic.List<string> Targets=new System.Collections.Generic.List<string>();
         public double Latency = -1;
         readonly System.Diagnostics.Stopwatch clock=System.Diagnostics.Stopwatch.StartNew();
         public override string Describe{get{return "offline test";}}
-        public override ProbeResult Http(string url,int timeoutSec,bool follow=false,bool discardBody=false,CancelFlag cf=null){lock(Calls)Calls.Add(clock.ElapsedMilliseconds);return new ProbeResult{Ok=true,Lat=Latency};}
+        public override ProbeResult Http(string url,int timeoutSec,bool follow=false,bool discardBody=false,CancelFlag cf=null){lock(Calls){Calls.Add(clock.ElapsedMilliseconds);Targets.Add(url);}return new ProbeResult{Ok=true,Lat=Latency};}
         public override ProbeResult Download(string url,int timeoutSec,CancelFlag cf){throw new NotSupportedException();}
         public override ProbeResult Upload(string url,string file,int timeoutSec,CancelFlag cf){throw new NotSupportedException();}
     }
@@ -224,6 +225,35 @@ class BrowserPreview
                     lock(vpnProbe.Calls)if(vpnProbe.Calls.Count!=1)throw new Exception("VPN probes continued after disconnect");
                 } finally { gatedVpn.Stop();unguardedDirect.Stop(); }
                 Console.WriteLine("PASS disconnected VPN sends no probes while Direct keeps measuring");
+                var legacyProbes = new Settings { ProbeUrl = "https://legacy.invalid/probe" };
+                legacyProbes.Clamp();
+                if(legacyProbes.ProbeUrlFor("direct")!=legacyProbes.ProbeUrlFor("vpn"))throw new Exception("Legacy probe URL was not copied to Direct");
+                await form.BrowserInterface.EvaluateAsync(@"(()=>{
+                    document.querySelector('[data-nav=settings]').click();
+                    document.querySelector('[data-settings-tab=monitoring]').click();
+                    for(const [key,value] of [['probeUrl','https://vpn.invalid/probe'],['directProbeUrl','https://direct.invalid/probe']]){
+                        const field=document.querySelector('[data-setting='+key+']');
+                        field.value=value;
+                        field.dispatchEvent(new Event('change',{bubbles:true}));
+                    }
+                })()");
+                var separateSettings = Settings.Load();
+                for(int i=0;i<30&&separateSettings.ProbeUrlFor("direct")!="https://direct.invalid/probe";i++){
+                    await Task.Delay(100);
+                    separateSettings=Settings.Load();
+                }
+                if(separateSettings.ProbeUrlFor("vpn")!="https://vpn.invalid/probe"||separateSettings.ProbeUrlFor("direct")!="https://direct.invalid/probe")
+                    throw new Exception("Separate probe URLs were not persisted");
+                var splitVpn = new CountingProber(); var splitDirect = new CountingProber();
+                var vpnByUrl = new ChannelMonitor("vpn"){GetSettings=()=>separateSettings,GetProber=()=>splitVpn,Rotate=()=>false};
+                var directByUrl = new ChannelMonitor("direct"){GetSettings=()=>separateSettings,GetProber=()=>splitDirect,Rotate=()=>false};
+                vpnByUrl.Start(); directByUrl.Start();
+                try {
+                    await Task.Delay(300);
+                    lock(splitVpn.Calls)if(splitVpn.Targets.Count!=1||splitVpn.Targets[0]!="https://vpn.invalid/probe")throw new Exception("VPN used the wrong probe URL");
+                    lock(splitDirect.Calls)if(splitDirect.Targets.Count!=1||splitDirect.Targets[0]!="https://direct.invalid/probe")throw new Exception("Direct used the wrong probe URL");
+                }finally{vpnByUrl.Stop();directByUrl.Stop();}
+                Console.WriteLine("PASS legacy settings seed both URLs and the two monitors use their own saved endpoints");
                 var foregroundProber=new CountingProber();int visibleLatency=1;
                 var liveMonitor=new ChannelMonitor("vpn"){GetSettings=()=>limits,GetProber=()=>foregroundProber,Passive=()=>TunnelFlowState.Flowing,NeedLatencySamples=()=>System.Threading.Volatile.Read(ref visibleLatency)==1};
                 limits.ProbePassive=true;limits.ProbeIdleSec=30;liveMonitor.Start();
@@ -295,7 +325,7 @@ class BrowserPreview
                     await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=monitor]').click()");
                     for (int i = 0; i < 30; i++)
                     {
-                        if (await form.BrowserInterface.EvaluateAsync("document.querySelector('.r-probe-card .r-probe-number strong').textContent.includes('73 ms')") == "true") break;
+                        if (await form.BrowserInterface.EvaluateAsync("document.querySelector('.r-probe-card .r-probe-number strong').textContent.includes('73 ms') && document.querySelector('.r-probe-card p').textContent.includes('[vpn.invalid]')") == "true") break;
                         if (i == 29) throw new Exception("Browser Monitor did not display the external VPN latency");
                         await Task.Delay(100);
                     }

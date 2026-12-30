@@ -81,7 +81,8 @@ namespace NetProbe
         DateTime lastActive = DateTime.MinValue;
         readonly System.Diagnostics.Stopwatch requestClock=System.Diagnostics.Stopwatch.StartNew();
         long lastRequestAt=-1;
-        readonly ProbeEndpointSelector endpoints=new ProbeEndpointSelector();
+        ProbeEndpointSelector endpoints=new ProbeEndpointSelector();
+        string lastPrimary;
 
         Thread th; volatile bool running; readonly AutoResetEvent wake = new AutoResetEvent(false);
         public bool Running { get { return running; } }
@@ -111,6 +112,14 @@ namespace NetProbe
                 double rate = Math.Max(Settings.MinPollRate, Math.Min(st.MaxPollRate, Key == "direct" ? st.DirectPollRate : st.PollRate));
                 double interval = Math.Max(Settings.MinIntervalMs, 1000.0 / rate);
                 if (Paused || CanProbe?.Invoke() == false) { wake.WaitOne(500); continue; }
+                string primary = st.ProbeUrlFor(Key);
+                if (primary != lastPrimary)
+                {
+                    lastPrimary = primary;
+                    endpoints = new ProbeEndpointSelector();
+                    ConsecutiveFails = 0;
+                    lastActive = DateTime.MinValue;
+                }
                 var t0 = DateTime.Now;
                 if (Passive != null && st.ProbePassive && (NeedLatencySamples==null||!NeedLatencySamples()) && ConsecutiveFails == 0 && (t0 - lastActive).TotalSeconds < st.ProbeIdleSec)
                 {
@@ -139,7 +148,7 @@ namespace NetProbe
                 var mode = GetVpnProbeMode?.Invoke() ?? VpnProbeMode.Managed;
                 if (mode == VpnProbeMode.Disabled || CanProbe?.Invoke() == false) continue;
                 lastRequestAt=requestClock.ElapsedMilliseconds;
-                var urls = st.ProbeUrls();
+                var urls = st.ProbeUrls(Key);
                 bool rotate = Rotate == null || Rotate();
                 string url = endpoints.Pick(urls,rotate,requestClock.Elapsed.TotalSeconds);
                 lastActive = t0;
@@ -147,7 +156,8 @@ namespace NetProbe
                 try { r = GetProber().Http(url, st.TimeoutSec); }
                 catch (Exception ex) { r = new ProbeResult { Error = ex.Message }; }
                 if(r==null)r=new ProbeResult{Error="Probe returned no result"};
-                if (CanProbe?.Invoke() == false || (GetVpnProbeMode != null && GetVpnProbeMode() != mode)) continue;
+                if (CanProbe?.Invoke() == false || (GetVpnProbeMode != null && GetVpnProbeMode() != mode) ||
+                    !string.Equals(primary, GetSettings().ProbeUrlFor(Key), StringComparison.Ordinal)) continue;
                 r.VpnMode = mode;
                 r.TargetUrl=url;endpoints.Report(url,r.Ok,requestClock.Elapsed.TotalSeconds);
                 if (!running || mine != Volatile.Read(ref generation)) break;

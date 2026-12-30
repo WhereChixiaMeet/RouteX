@@ -111,7 +111,7 @@ namespace NetProbe
                 for (int i = 0; i < n && !Cancelled; i++)
                 {
                     var t0 = DateTime.Now;
-                    var r = c.P.Http(St.ProbeUrl, Math.Min(St.TimeoutSec, 5));
+                    var r = c.P.Http(St.ProbeUrlFor(c.Key), Math.Min(St.TimeoutSec, 5));
                     if (r.Ok && r.Latency >= 0) res.Rtts.Add((int)Math.Round(Math.Max(1, r.Latency))); else lastErr = r.Error;
                     int d = Interlocked.Increment(ref done);
                     Stat(Tx("Серия замеров ×") + n + " per channel… " + d + "/" + total, p0 + (p1 - p0) * d / total);
@@ -145,7 +145,7 @@ namespace NetProbe
             Parallel(c =>
             {
                 var list = new List<ProbeResult>();
-                for (int i = 0; i < 5 && !Cancelled; i++) list.Add(c.P.Http(St.ProbeUrl, St.TimeoutSec));
+                for (int i = 0; i < 5 && !Cancelled; i++) list.Add(c.P.Http(St.ProbeUrlFor(c.Key), St.TimeoutSec));
                 var ok = list.Where(x => x.Ok).ToList();
                 if (ok.Count == 0) { Put("http", Tx("HTTPS-запрос"), c, Tx("ошибка — ") + list.Last().Error, double.NaN, null, Level.Down); return; }
                 Func<Func<ProbeResult, double>, string> avg = f => { var v = ok.Select(f).Where(x => x >= 0).ToList(); return v.Count == 0 ? "—" : F0(v.Average()); };
@@ -323,7 +323,7 @@ namespace NetProbe
                 }
                 else
                 {
-                    var t = c.P.Http(St.ProbeUrl, St.TimeoutSec);
+                    var t = c.P.Http(St.ProbeUrlFor(c.Key), St.TimeoutSec);
                     if (t.Ok) { ip = t.Ip; geo = t.Loc + "  (Cloudflare colo " + t.Colo + ")"; }
                 }
                 lock (ips) ips[c.Key] = ip;

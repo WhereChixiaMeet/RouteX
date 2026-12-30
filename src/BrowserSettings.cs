@@ -64,6 +64,7 @@ namespace NetProbe
             {"vpnProxy","VpnProxy"},
             {"directAdapter","DirectInterface"},
             {"probeUrl","ProbeUrl"},
+            {"directProbeUrl","DirectProbeUrl"},
             {"pollTimeout","TimeoutSec"},
             {"downAfter","DownAfterFails"},
             {"mtuHost","PingHost"},
@@ -210,6 +211,11 @@ namespace NetProbe
                 Logger.Write(LogLevel.Info,b!=""?"Backup VPN: \""+b+"\"":"Backup VPN off");
             }
             else if(BrowserFields.TryGetValue(key,out field)){
+                if(key=="probeUrl"||key=="directProbeUrl"){
+                    string url=Convert.ToString(value);
+                    if(!string.IsNullOrWhiteSpace(url))
+                        value=Settings.NormalizeProbeUrl(url)??throw new ArgumentException("Enter a valid HTTP or HTTPS probe URL.");
+                }
                 var property=typeof(Settings).GetField(field,BindingFlags.Public|BindingFlags.Instance);
                 if(property==null)throw new ArgumentException("Unsupported setting: "+key);
                 if(new[]{"TunStack","TunBlockIpv6","DnsViaTunnel","BypassRu","PrimaryTunnel"}.Contains(field)&&TunSettingsLocked)throw new InvalidOperationException(TunLockMessage);
