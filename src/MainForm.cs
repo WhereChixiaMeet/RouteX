@@ -16,7 +16,7 @@ namespace NetProbe
 {
     public partial class MainForm : Form
     {
-        public const string Version = "5.2.0";
+        public const string Version = "5.2.1";
         public static bool HadProfileAtLaunch;
         Settings st;
         readonly ChannelMonitor monVpn = new ChannelMonitor("vpn"), monDir = new ChannelMonitor("direct");
@@ -466,7 +466,6 @@ namespace NetProbe
             ThreadPool.QueueUserWorkItem(_ => { CheckCurl(); Logger.Prune(); NameMigration.CleanupLeftovers(); });
             if (st.AutoStartMonitor) StartMonitoring(false); // мониторинг — как был при выходе (Start/Stop запоминаются)
             else SyncBgProbe(); // выключен — опросы только для лога (если включено)
-            if (autorunApplied == null) { autorunApplied = st.Autorun; if (st.Autorun && !NameMigration.Pending && !NameMigration.LegacyFallback) ThreadPool.QueueUserWorkItem(_ => SetAutorun(true)); }
             // 3.0: домены из карточек приложений → общий список DPI (один раз, с одним диалогом)
             if (!st.DomainsMigrated)
             {

@@ -289,6 +289,26 @@ namespace NetProbe
             catch { return false; }
         }
         internal static Func<string, string, int, Encoding, Proc.Res> TaskCommand = (exe, arguments, timeout, encoding) => Proc.Run(exe, arguments, timeout, encoding);
+        static bool CurrentAutorunTask(string xml, string root)
+        {
+            if (!IsOurTask(xml, root)) return false;
+            var doc = new XmlDocument { XmlResolver = null }; doc.LoadXml(xml);
+            var exec = doc.SelectSingleNode("//*[local-name()='Actions']/*[local-name()='Exec']");
+            var command = exec.SelectSingleNode("*[local-name()='Command']");
+            var arguments = exec.SelectSingleNode("*[local-name()='Arguments']");
+            var workingDir = exec.SelectSingleNode("*[local-name()='WorkingDirectory']");
+            return Same(command.InnerText.Trim().Trim('"'), Canonical(root)) &&
+                arguments?.InnerText.Trim() == "--minimized" && workingDir != null && Same(workingDir.InnerText, root);
+        }
+
+        static bool HasOwnedAutorunTask(string root)
+        {
+            return TaskNames(root).Any(name =>
+            {
+                var existing = TaskCommand("schtasks.exe", "/Query /TN " + Quote(name) + " /XML", 10000, Proc.Oem);
+                return existing.Exit == 0 && IsOurTask(existing.Out, root);
+            });
+        }
         public static bool ConfigureAutorun(string root, bool on)
         {
             lock (integrationLock)
@@ -298,19 +318,22 @@ namespace NetProbe
                 {
                     var existing = TaskCommand("schtasks.exe", "/Query /TN " + Quote(name) + " /XML", 10000, Proc.Oem);
                     if (existing.Exit == 0 && !IsOurTask(existing.Out, root)) return false;
-                    string file = Path.Combine(root, "config", "runtime", "routex-autorun.xml"); Directory.CreateDirectory(Path.GetDirectoryName(file));
-                    using (var writer = XmlWriter.Create(file, new XmlWriterSettings { Encoding = Encoding.Unicode, Indent = true }))
+                    if (existing.Exit != 0 || !CurrentAutorunTask(existing.Out, root))
                     {
-                        writer.WriteStartElement("Task", "http://schemas.microsoft.com/windows/2004/02/mit/task"); writer.WriteAttributeString("version", "1.2");
-                        writer.WriteStartElement("Triggers"); writer.WriteStartElement("LogonTrigger"); writer.WriteElementString("Enabled", "true"); writer.WriteElementString("Delay", "PT15S"); writer.WriteEndElement(); writer.WriteEndElement();
-                        writer.WriteStartElement("Principals"); writer.WriteStartElement("Principal"); writer.WriteAttributeString("id", "Author"); writer.WriteElementString("UserId", System.Security.Principal.WindowsIdentity.GetCurrent().User.Value); writer.WriteElementString("LogonType", "InteractiveToken"); writer.WriteElementString("RunLevel", "HighestAvailable"); writer.WriteEndElement(); writer.WriteEndElement();
-                        writer.WriteStartElement("Settings"); writer.WriteElementString("MultipleInstancesPolicy", "IgnoreNew"); writer.WriteElementString("DisallowStartIfOnBatteries", "false"); writer.WriteElementString("StopIfGoingOnBatteries", "false"); writer.WriteElementString("ExecutionTimeLimit", "PT0S"); writer.WriteEndElement();
-                        writer.WriteStartElement("Actions"); writer.WriteAttributeString("Context", "Author"); writer.WriteStartElement("Exec"); writer.WriteElementString("Command", canonical); writer.WriteElementString("Arguments", "--minimized"); writer.WriteElementString("WorkingDirectory", Full(root)); writer.WriteEndElement(); writer.WriteEndElement(); writer.WriteEndElement();
+                        string file = Path.Combine(root, "config", "runtime", "routex-autorun.xml"); Directory.CreateDirectory(Path.GetDirectoryName(file));
+                        using (var writer = XmlWriter.Create(file, new XmlWriterSettings { Encoding = Encoding.Unicode, Indent = true }))
+                        {
+                            writer.WriteStartElement("Task", "http://schemas.microsoft.com/windows/2004/02/mit/task"); writer.WriteAttributeString("version", "1.2");
+                            writer.WriteStartElement("Triggers"); writer.WriteStartElement("LogonTrigger"); writer.WriteElementString("Enabled", "true"); writer.WriteElementString("Delay", "PT15S"); writer.WriteEndElement(); writer.WriteEndElement();
+                            writer.WriteStartElement("Principals"); writer.WriteStartElement("Principal"); writer.WriteAttributeString("id", "Author"); writer.WriteElementString("UserId", System.Security.Principal.WindowsIdentity.GetCurrent().User.Value); writer.WriteElementString("LogonType", "InteractiveToken"); writer.WriteElementString("RunLevel", "HighestAvailable"); writer.WriteEndElement(); writer.WriteEndElement();
+                            writer.WriteStartElement("Settings"); writer.WriteElementString("MultipleInstancesPolicy", "IgnoreNew"); writer.WriteElementString("DisallowStartIfOnBatteries", "false"); writer.WriteElementString("StopIfGoingOnBatteries", "false"); writer.WriteElementString("ExecutionTimeLimit", "PT0S"); writer.WriteEndElement();
+                            writer.WriteStartElement("Actions"); writer.WriteAttributeString("Context", "Author"); writer.WriteStartElement("Exec"); writer.WriteElementString("Command", canonical); writer.WriteElementString("Arguments", "--minimized"); writer.WriteElementString("WorkingDirectory", Full(root)); writer.WriteEndElement(); writer.WriteEndElement(); writer.WriteEndElement();
+                        }
+                        var create = TaskCommand("schtasks.exe", "/Create /F /TN " + Quote(name) + " /XML " + Quote(file), 15000, Proc.Oem);
+                        if (create.Exit != 0) { Logger.Write(LogLevel.Warn, "RouteX autorun migration: " + create.Err + create.Out); return false; }
+                        var verify = TaskCommand("schtasks.exe", "/Query /TN " + Quote(name) + " /XML", 10000, Proc.Oem);
+                        if (verify.Exit != 0 || !IsOurTask(verify.Out, root)) return false;
                     }
-                    var create = TaskCommand("schtasks.exe", "/Create /F /TN " + Quote(name) + " /XML " + Quote(file), 15000, Proc.Oem);
-                    if (create.Exit != 0) { Logger.Write(LogLevel.Warn, "RouteX autorun migration: " + create.Err + create.Out); return false; }
-                    var verify = TaskCommand("schtasks.exe", "/Query /TN " + Quote(name) + " /XML", 10000, Proc.Oem);
-                    if (verify.Exit != 0 || !IsOurTask(verify.Out, root)) return false;
                 }
                 bool ok = true;
                 foreach (string candidate in TaskNames(root).Where(n => !on || n != name))
@@ -378,7 +401,7 @@ namespace NetProbe
                 {
                     string backup = plan != null ? Folder(plan) : Path.Combine(root, "config", "runtime", "name-migration", Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(backup);
-                    clean = ConfigureAutorun(root, settings.Autorun);
+                    clean = !HasOwnedAutorunTask(root) || ConfigureAutorun(root, settings.Autorun);
                     clean = UpdateShortcuts(root, Path.Combine(backup, "shortcuts")) && clean;
                     foreach (string old in new[] { plan != null ? plan.Legacy : legacy, legacy }.Distinct(StringComparer.OrdinalIgnoreCase))
                     {

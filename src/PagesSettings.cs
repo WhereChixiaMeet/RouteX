@@ -782,8 +782,6 @@ namespace NetProbe
             Logger.Write(LogLevel.Info, Tx("Настройки сохранены"));
         }
 
-        bool? autorunApplied;
-
         // После импорта: перечитать всё и пересобрать интерфейс
         void ReloadAll()
         {
@@ -792,13 +790,15 @@ namespace NetProbe
 #else
             router.Disconnect(); xm.Disconnect();
 #endif
-            st.CopyFrom(Settings.Load());
+            var imported = Settings.Load();
+            imported.Autorun = st.Autorun;
+            st.CopyFrom(imported);
+            st.Save();
             Theme.AccentColor = Theme.ParseColor(st.Accent); Tr.Set(st.Lang); PushFonts(); Theme.Apply((ThemeKind)st.Theme);
             AppLists.ZapretLists = st.ZapretListsPath;
             Logger.Dir = st.LogPath; Logger.Retention = st.Retention; Logger.ToFile = st.LogToFile;
             ServerStore.Load();
             RebuildUi(); RebuildTrayMenu(); SelectPage(PgSettings);
-            autorunApplied = null; SetAutorun(st.Autorun); autorunApplied = st.Autorun;
             MessageBox.Show(this, Tx("Настройки импортированы."), "RouteX", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         void ApplySettings(Settings n)
@@ -806,6 +806,7 @@ namespace NetProbe
             n.Clamp();
             bool dpiChanged = n.ZapretDir != st.ZapretDir || n.GameTcp != st.GameTcp || n.GameUdp != st.GameUdp;
             bool themeChanged = n.Theme != st.Theme;
+            bool autorunChanged = n.Autorun != st.Autorun;
             st.CopyFrom(n); st.Save();
             Logger.ToFile = st.LogToFile; Logger.Dir = st.LogPath; Logger.Retention = st.Retention;
             AppLists.ZapretLists = st.ZapretListsPath;
@@ -819,7 +820,7 @@ namespace NetProbe
             miWidget.Checked = st.ShowWidget;
             widget.TopMost = st.WidgetTopMost; widget.Opacity = st.WidgetOpacity / 100.0;
             ApplyMonitorParts();
-            if (autorunApplied == null || st.Autorun != autorunApplied.Value) { SetAutorun(st.Autorun); autorunApplied = st.Autorun; }
+            if (autorunChanged) SetAutorun(st.Autorun);
             RefreshAdapters(false);
             SyncVpnMonitorDisplay();
             monVpn.Kick(); monDir.Kick();

@@ -277,7 +277,7 @@ namespace NetProbe
         public double FontBtnSize = 9, FontLargeSize = 11, FontMedSize = 9, FontSmallSize = 8;   // 3.0.9: один раз включить скорость везде (в 3.0.8 по умолчанию была выключена)
         public bool AutoStartMonitor = true;
         public bool StartMinimized = false;
-        public bool Autorun = true;          // по умолчанию запуск вместе с Windows
+        public bool Autorun = false;         // enabled only through the Windows startup setting
         public bool Notify = true;
 
         // ---- 3.0 ----

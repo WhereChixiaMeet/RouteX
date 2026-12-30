@@ -62,9 +62,10 @@ class MigrationTests
             var commandsField=typeof(NameMigration).GetField("TaskCommand",BindingFlags.Static|BindingFlags.NonPublic);object saved=commandsField.GetValue(null);
             var tasks=new Dictionary<string,string>();var names=(string[])Call("TaskNames",integration);string old=names.First(n=>n.StartsWith("NetProbe "));
             tasks[old]=TaskXml(Path.Combine(integration,"NetProbe.exe"));
+            int registrations=0;
             Func<string,string,int,Encoding,Proc.Res> runner=(exe,command,timeout,enc)=>{
                 string name=Regex.Match(command,"/TN \\\"([^\\\"]+)\\\"").Groups[1].Value;
-                if(command.StartsWith("/Create")){string file=Regex.Match(command,"/XML \\\"([^\\\"]+)\\\"").Groups[1].Value;tasks[name]=File.ReadAllText(file);return new Proc.Res{Exit=0};}
+                if(command.StartsWith("/Create")){registrations++;string file=Regex.Match(command,"/XML \\\"([^\\\"]+)\\\"").Groups[1].Value;tasks[name]=File.ReadAllText(file);return new Proc.Res{Exit=0};}
                 if(command.StartsWith("/Delete")){tasks.Remove(name);return new Proc.Res{Exit=0};}
                 return tasks.ContainsKey(name)?new Proc.Res{Exit=0,Out=tasks[name]}:new Proc.Res{Exit=1};
             };
@@ -76,6 +77,7 @@ class MigrationTests
                 string xml=tasks.Values.First();var doc=new XmlDocument();doc.LoadXml(xml);
                 Check(doc.SelectSingleNode("//*[local-name()='Command']").InnerText==NameMigration.Canonical(integration),"task command points at RouteX.exe");
                 Check(doc.SelectSingleNode("//*[local-name()='WorkingDirectory']").InnerText==integration,"task working directory preserves the installation folder");
+                Check(NameMigration.ConfigureAutorun(integration,true)&&registrations==1,"an existing canonical autorun task is not rewritten");
                 var serviceType=Type.GetTypeFromProgID("Schedule.Service");object service=Activator.CreateInstance(serviceType);try{serviceType.InvokeMember("Connect",BindingFlags.InvokeMethod,null,service,null);object definition=serviceType.InvokeMember("NewTask",BindingFlags.InvokeMethod,null,service,new object[]{0});try{definition.GetType().InvokeMember("XmlText",BindingFlags.SetProperty,null,definition,new object[]{xml});Check(true,"Windows Task Scheduler accepts the generated XML without registering a task");}finally{System.Runtime.InteropServices.Marshal.FinalReleaseComObject(definition);}}finally{System.Runtime.InteropServices.Marshal.FinalReleaseComObject(service);}
                 tasks[old]=TaskXml(Path.Combine(root,"another installation","NetProbe.exe"));Check(!NameMigration.ConfigureAutorun(integration,true)&&tasks.ContainsKey(old),"unrelated task is retained and legacy cleanup is withheld");
                 Check(!NameMigration.ConfigureAutorun(integration,false)&&tasks.ContainsKey(old)&&!tasks.ContainsKey(NameMigration.AutorunTaskName(integration)),"disabling autorun deletes only owned tasks");
