@@ -249,6 +249,7 @@ namespace NetProbe
             Func<List<double>,double?[]> samples = a=>a.Select(v=>double.IsNaN(v)||double.IsInfinity(v)?(double?)null:v).ToArray();
             // latency: a single failed probe (LatencyChart.Blip) is -1, not a gap; only a confirmed outage (NaN) breaks the line
             Func<List<double>,double?[]> latency = a=>a.Select(v=>double.IsNegativeInfinity(v)?(double?)-1:double.IsNaN(v)||double.IsInfinity(v)?(double?)null:v).ToArray();
+            bool liveLatency = monPeriod.SelectedKey == "s";
             return new {
                 version=shownVersion,maximized=WindowState==FormWindowState.Maximized,settings,uiPreview=review,paths=new {dpi=st.ZapretPath},activeConfig=router.Active?router.Wg.TunnelName:st.PrimaryTunnel,whatsNew=st.WhatsNewPending==Version&&st.WhatsNewShownFor!=Version,
                 fonts=browserFonts.Value,languages=Tr.Codes.Select((code,i)=>new {id=code,name=Tr.Names[i]}).ToArray(),
@@ -265,7 +266,13 @@ namespace NetProbe
                 profiles=storage.Profiles,
                 dpiDomains=storage.DpiDomains,dpiExclude=storage.DpiExclude,
                 channels=new {vpn=indicator(cardVpn),direct=indicator(cardDir)},
-                chart=new {vpn=latency(chart.HA??chart.A),direct=latency(chart.HB??chart.B),timeVpn=chart.TA.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray(),timeDirect=chart.TB.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray()},
+                chart=new {
+                    vpn=liveLatency?latency(chart.A):chart.HA==null?Array.Empty<double?>():latency(chart.HA),
+                    direct=liveLatency?latency(chart.B):chart.HB==null?Array.Empty<double?>():latency(chart.HB),
+                    timeVpn=liveLatency?chart.TA.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray():Array.Empty<long>(),
+                    timeDirect=liveLatency?chart.TB.Select(t=>new DateTimeOffset(t).ToUnixTimeMilliseconds()).ToArray():Array.Empty<long>(),
+                    windowSeconds=liveLatency?LatencyChart.WindowSec:0
+                },
                 speed=new {down=samples(speedChart.Down),up=samples(speedChart.Up),adapter=speedChart.Adapter},
                 currentSpeed=new {download=st.SpeedOn&&speedChart.Down.Count>0?(speedChart.Down.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—",upload=st.SpeedOn&&speedChart.Up.Count>0?(speedChart.Up.Last()/8).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" MB/s":"—"},
                 tests=BrowserGrid(grid),sites=BrowserGrid(siteGrid),siteStatus=siteLabel.Text,siteRunning,testRunning=runner!=null,testProgress=prog.Value,progress=progLabel.Text,

@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using NetProbe;
@@ -316,6 +317,30 @@ class BrowserPreview
                 {
                     await form.BrowserInterface.EvaluateAsync("document.querySelector('[data-nav=monitor]').click()");
                     await Task.Delay(250);
+                    var latencyChart=(LatencyChart)typeof(MainForm).GetField("chart",privateInstance).GetValue(form);
+                    latencyChart.Clear();
+                    var chartNow=DateTime.Now;
+                    latencyChart.A.AddRange(new[]{9000d,55,50,45});
+                    latencyChart.TA.AddRange(new[]{-305,-120,-60,-10}.Select(offset=>chartNow.AddSeconds(offset)));
+                    latencyChart.B.AddRange(new[]{25d,LatencyChart.Blip,30});
+                    latencyChart.TB.AddRange(new[]{-60,-30,-20}.Select(offset=>chartNow.AddSeconds(offset)));
+                    sendMeasurements.Invoke(form,new object[]{form,EventArgs.Empty});
+                    const string checkAxis=@"(()=>{
+                        const graph=document.querySelector('[data-chart] svg');
+                        const xs=selector=>graph?.querySelector(selector)?.getAttribute('points').split(' ').map(p=>Number(p.split(',')[0]))||[];
+                        const vpn=xs('polyline.vpn'), direct=xs('polyline.direct');
+                        const blip=Number(graph?.querySelector('line:has(title)')?.getAttribute('x1'));
+                        return vpn.length===3&&direct.length===2&&vpn[1]===direct[0]&&direct[0]<blip&&blip<direct[1]&&direct[1]<vpn[2];
+                    })()";
+                    for(int i=0;i<30;i++){
+                        if(await form.BrowserInterface.EvaluateAsync(checkAxis)=="true")break;
+                        if(i==29)throw new Exception("Direct and VPN did not share the same five-minute time axis");
+                        await Task.Delay(100);
+                    }
+                    latencyChart.Clear();
+                    sendMeasurements.Invoke(form,new object[]{form,EventArgs.Empty});
+                    await Task.Delay(200);
+                    Console.WriteLine("PASS live graph aligns different polling cadences and failures by time and drops expired samples");
                     await form.BrowserInterface.EvaluateAsync("window.testSnapshotFields=[];chrome.webview.addEventListener('message',e=>{if(e.data.kind==='snapshot-patch')testSnapshotFields.push(Object.keys(e.data.value));});document.dispatchEvent(new PointerEvent('pointerdown'))");
                     var directCard=(IndicatorCard)typeof(MainForm).GetField("cardDir",privateInstance).GetValue(form);
                     directCard.Value="87";
